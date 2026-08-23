@@ -269,8 +269,12 @@ func (item *ItemGeneric) GetString(field string) string {
 	return val
 }
 
-// Set assigns a raw field value.
-func (item *ItemGeneric) Set(field, val string) {
+// Setx assigns a raw field value.
+func (item *ItemGeneric) Set(field, val string) error {
+	validator := GetItemTypeValidator()
+	if !validator.HasField(item.ItemType, field) {
+		return errors.Errorf("field %s is not valid for item type %s", field, item.ItemType)
+	}
 	switch field {
 	case "key":
 		item.Key = val
@@ -322,10 +326,7 @@ func (item *ItemGeneric) Set(field, val string) {
 			item.ExtraFields[field] = val
 		}
 	}
-}
-
-func (item *ItemGeneric) SetString(field, val string) {
-	item.Set(field, val)
+	return nil
 }
 
 // Delete removes a field from the item.
