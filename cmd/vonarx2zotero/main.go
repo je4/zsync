@@ -163,10 +163,10 @@ func main() {
 
 		sec, err := strconv.ParseInt(Dauer_Sekunden, 10, 64)
 		if err == nil && sec > 0 {
-			itemData.SetString("runningTime", model.FmtDuration(time.Second*time.Duration(sec)))
+			itemData.Set("runningTime", model.FmtDuration(time.Second*time.Duration(sec)))
 		}
 		if Rollenthema != "" {
-			itemData.SetString("genre", Rollenthema)
+			itemData.Set("genre", Rollenthema)
 		}
 
 		AutorInnen = strings.TrimSpace(AutorInnen)

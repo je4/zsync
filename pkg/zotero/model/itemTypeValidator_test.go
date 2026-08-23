@@ -66,6 +66,37 @@ func TestNewItemTypeValidator(t *testing.T) {
 	if _, ok := checker.GetFieldName("nonExistentFieldKey"); ok {
 		t.Error("expected nonExistentFieldKey to return false for GetFieldName")
 	}
+
+	// Test GetItemTypes
+	itemTypes := checker.GetItemTypes()
+	if len(itemTypes) == 0 {
+		t.Fatal("expected non-empty itemTypes slice from GetItemTypes")
+	}
+	expectedItemTypes := []string{"book", "artwork", "journalArticle", "attachment", "note"}
+	for _, it := range expectedItemTypes {
+		if !checker.HasItemType(it) {
+			t.Errorf("expected HasItemType(%q) to be true", it)
+		}
+	}
+
+	// Test GetItemTypeName
+	expectedItemTypeNames := map[string]string{
+		"book":           "Book",
+		"artwork":        "Artwork",
+		"journalArticle": "Journal Article",
+		"blogPost":       "Blog Post",
+	}
+	for key, expectedLabel := range expectedItemTypeNames {
+		label, ok := checker.GetItemTypeName(key)
+		if !ok {
+			t.Errorf("expected itemType %q to exist in itemTypeNames", key)
+		} else if label != expectedLabel {
+			t.Errorf("for itemType %q, expected label %q, got %q", key, expectedLabel, label)
+		}
+	}
+	if _, ok := checker.GetItemTypeName("nonExistentTypeKey"); ok {
+		t.Error("expected nonExistentTypeKey to return false for GetItemTypeName")
+	}
 }
 
 func TestItemTypeValidatorBaseFields(t *testing.T) {
@@ -173,6 +204,9 @@ func TestItemTypeValidatorFromData(t *testing.T) {
 				"fields": {
 					"alpha": "Alpha Field",
 					"beta": "Beta Field"
+				},
+				"itemTypes": {
+					"customBook": "Custom Book"
 				}
 			}
 		}
@@ -181,6 +215,16 @@ func TestItemTypeValidatorFromData(t *testing.T) {
 	checker, err := model.NewItemTypeValidatorFromData(customJSON)
 	if err != nil {
 		t.Fatalf("unexpected error creating checker from custom data: %v", err)
+	}
+
+	customTypes := checker.GetItemTypes()
+	if len(customTypes) != 1 || customTypes[0] != "customBook" {
+		t.Errorf("expected GetItemTypes() to return ['customBook'], got %v", customTypes)
+	}
+
+	typeName, ok := checker.GetItemTypeName("customBook")
+	if !ok || typeName != "Custom Book" {
+		t.Errorf("expected GetItemTypeName('customBook') -> 'Custom Book', got %q (ok=%v)", typeName, ok)
 	}
 
 	if !checker.HasField("customBook", "alpha") {

@@ -329,7 +329,7 @@ func TestCloudApi_CreateAndRetainItems(t *testing.T) {
 		Title:        initialTitle,
 		AbstractNote: "Sample cloud retained book entry created by automated tests for Zotero Cloud API inspection.",
 	}
-	itemData.SetString("ISBN", "978-0-123456-47-2")
+	itemData.Set("ISBN", "978-0-123456-47-2")
 
 	// 1. Create item in Cloud APITEST
 	_, vResp, vErr := zot.GetItemsQuery(testCtx, group.Id, map[string]string{"limit": "1"})

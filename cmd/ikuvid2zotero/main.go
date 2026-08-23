@@ -163,22 +163,22 @@ func main() {
 			itemData.Title += strings.TrimSpace(titel2.String)
 		}
 		if land.Valid {
-			itemData.SetString("country", strings.TrimSpace(land.String))
+			itemData.Set("country", strings.TrimSpace(land.String))
 		}
 		if dauer.Valid {
-			itemData.SetString("runningTime", strings.TrimSpace(dauer.String))
+			itemData.Set("runningTime", strings.TrimSpace(dauer.String))
 		}
 		if jahr.Valid {
 			itemData.Date = strings.TrimSpace(jahr.String)
 		}
 		if originalsprache.Valid {
-			itemData.SetString("language", strings.TrimSpace(originalsprache.String))
+			itemData.Set("language", strings.TrimSpace(originalsprache.String))
 		}
 		if medium.Valid {
-			itemData.SetString("videoRecordingFormat", strings.TrimSpace(medium.String))
+			itemData.Set("videoRecordingFormat", strings.TrimSpace(medium.String))
 		}
 		if videothek.Valid {
-			itemData.SetString("archiveLocation", strings.TrimSpace(videothek.String))
+			itemData.Set("archiveLocation", strings.TrimSpace(videothek.String))
 		}
 		if kategorie.Valid {
 			kat := strings.Split(kategorie.String, ";")

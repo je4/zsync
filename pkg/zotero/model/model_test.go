@@ -287,8 +287,7 @@ func TestItemGenericVersionSerialization(t *testing.T) {
 }
 
 func TestItemDataAttachmentSerialization(t *testing.T) {
-	// 1. Test the generated ItemAttachment struct
-	att := ItemAttachment{
+	genAtt := ItemGeneric{
 		ItemDataBase: ItemDataBase{
 			Key:        "ATT12345",
 			Version:    5,
@@ -307,9 +306,9 @@ func TestItemDataAttachmentSerialization(t *testing.T) {
 		MTime:       1609459200000,
 	}
 
-	attBytes, err := json.Marshal(att)
+	attBytes, err := json.Marshal(genAtt)
 	if err != nil {
-		t.Fatalf("failed to marshal ItemAttachment: %v", err)
+		t.Fatalf("failed to marshal ItemGeneric attachment: %v", err)
 	}
 
 	var attMap map[string]any
@@ -336,39 +335,12 @@ func TestItemDataAttachmentSerialization(t *testing.T) {
 		t.Errorf("expected md5 'd41d8cd98f00b204e9800998ecf8427e', got: %v", attMap["md5"])
 	}
 
-	var attUnmarshaled ItemAttachment
+	var attUnmarshaled ItemGeneric
 	if err := json.Unmarshal(attBytes, &attUnmarshaled); err != nil {
-		t.Fatalf("failed to unmarshal ItemAttachment: %v", err)
-	}
-	if attUnmarshaled.Filename != att.Filename || attUnmarshaled.ParentItem != att.ParentItem || attUnmarshaled.LinkMode != att.LinkMode {
-		t.Errorf("unmarshaled ItemAttachment mismatch: %+v vs %+v", attUnmarshaled, att)
-	}
-
-	// 2. Test ItemGeneric with attachment fields
-	genAtt := ItemGeneric{
-		Key:         "ATTGEN12",
-		Version:     2,
-		ItemType:    "attachment",
-		ParentItem:  "PARENT888",
-		Title:       "Document Note.txt",
-		LinkMode:    "imported_file",
-		ContentType: "text/plain",
-		Filename:    "document.txt",
-		MD5:         "098f6bcd4621d373cade4e832627b4f6",
-		MTime:       1620000000000,
-	}
-
-	genBytes, err := json.Marshal(genAtt)
-	if err != nil {
-		t.Fatalf("failed to marshal ItemGeneric attachment: %v", err)
-	}
-
-	var genUnmarshaled ItemGeneric
-	if err := json.Unmarshal(genBytes, &genUnmarshaled); err != nil {
 		t.Fatalf("failed to unmarshal ItemGeneric attachment: %v", err)
 	}
-	if genUnmarshaled.ItemType != "attachment" || genUnmarshaled.LinkMode != "imported_file" || genUnmarshaled.ContentType != "text/plain" || genUnmarshaled.Filename != "document.txt" || genUnmarshaled.ParentItem != "PARENT888" {
-		t.Errorf("unmarshaled ItemGeneric attachment mismatch: %+v vs %+v", genUnmarshaled, genAtt)
+	if attUnmarshaled.Filename != genAtt.Filename || attUnmarshaled.ParentItem != genAtt.ParentItem || attUnmarshaled.LinkMode != genAtt.LinkMode {
+		t.Errorf("unmarshaled ItemGeneric mismatch: %+v vs %+v", attUnmarshaled, genAtt)
 	}
 }
 
@@ -400,7 +372,7 @@ func TestItemGenericGetSetDelete(t *testing.T) {
 		t.Errorf("expected 'Original Title', got '%s'", item.GetString("title"))
 	}
 
-	item.SetString("title", "New Title")
+	item.Set("title", "New Title")
 	if item.Title != "New Title" {
 		t.Errorf("expected 'New Title', got '%s'", item.Title)
 	}
@@ -409,8 +381,8 @@ func TestItemGenericGetSetDelete(t *testing.T) {
 	}
 
 	// Test dynamic ExtraFields access
-	item.SetString("publisher", "Springer")
-	item.SetString("DOI", "10.1000/182")
+	item.Set("publisher", "Springer")
+	item.Set("DOI", "10.1000/182")
 	item.Set("numPages", "350")
 
 	if item.GetString("publisher") != "Springer" {
@@ -520,8 +492,8 @@ func TestItemGenericValidation(t *testing.T) {
 		},
 		Title: "Clean Architecture",
 	}
-	validBook.SetString("publisher", "Prentice Hall")
-	validBook.SetString("ISBN", "9780134494166")
+	validBook.Set("publisher", "Prentice Hall")
+	validBook.Set("ISBN", "9780134494166")
 
 	if err := validBook.Validate(); err != nil {
 		t.Errorf("expected valid book to pass validation, got: %v", err)
@@ -544,7 +516,7 @@ func TestItemGenericValidation(t *testing.T) {
 		},
 		Title: "Book with invalid field",
 	}
-	invalidField.SetString("runningTime", "120 mins") // runningTime is not valid for book
+	invalidField.Set("runningTime", "120 mins") // runningTime is not valid for book
 	if err := invalidField.Validate(); err == nil {
 		t.Error("expected invalid field for book to fail validation")
 	}
@@ -561,5 +533,47 @@ func TestItemGenericValidation(t *testing.T) {
 	}
 	if err := invalidCreator.Validate(); err == nil {
 		t.Error("expected invalid creatorType for book to fail validation")
+	}
+
+	// Empty itemType
+	emptyItem := ItemGeneric{}
+	if err := emptyItem.Validate(); err == nil {
+		t.Error("expected empty itemType to fail validation")
+	}
+
+	// Custom validator
+	customJSON := []byte(`{
+		"itemTypes": [
+			{
+				"itemType": "customPaper",
+				"fields": [
+					{"field": "title"},
+					{"field": "customField"}
+				],
+				"creatorTypes": [
+					{"creatorType": "writer"}
+				]
+			}
+		]
+	}`)
+	customVal, err := NewItemTypeValidatorFromData(customJSON)
+	if err != nil {
+		t.Fatalf("failed to create custom validator: %v", err)
+	}
+
+	customItem := NewItemGeneric()
+	customItem.ItemType = "customPaper"
+	customItem.Title = "My Paper"
+	customItem.Set("customField", "value")
+	customItem.Creators = []ItemDataPerson{{CreatorType: "writer", LastName: "Smith"}}
+
+	if err := customItem.ValidateWith(customVal); err != nil {
+		t.Errorf("expected customItem to pass validation with custom validator: %v", err)
+	}
+
+	// Invalid field with custom validator
+	customItem.Set("invalidCustomField", "bad")
+	if err := customItem.ValidateWith(customVal); err == nil {
+		t.Error("expected invalid field with custom validator to fail validation")
 	}
 }

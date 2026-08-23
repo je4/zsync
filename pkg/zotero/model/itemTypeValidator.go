@@ -1,15 +1,38 @@
 package model
 
 import (
+	_ "embed"
 	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 )
+
+//go:embed zotero_schema.json
+var schemaJSON []byte
+
+var (
+	defaultItemTypeValidator     *ItemTypeValidator
+	defaultItemTypeValidatorOnce sync.Once
+	defaultItemTypeValidatorErr  error
+)
+
+// GetValidator returns the parsed singleton Zotero Validator.
+func GetItemTypeValidator() *ItemTypeValidator {
+	defaultItemTypeValidatorOnce.Do(func() {
+		defaultItemTypeValidator, defaultItemTypeValidatorErr = NewItemTypeValidator()
+	})
+	if defaultItemTypeValidatorErr != nil {
+		panic(fmt.Sprintf("failed to parse embedded zotero Validator: %v", defaultItemTypeValidatorErr))
+	}
+	return defaultItemTypeValidator
+}
 
 type fieldList []string
 
 type itemType struct {
+	itemTypes   fieldList
 	typeFields  fieldList
 	creatorType fieldList
 	baseFields  map[string]string
@@ -17,8 +40,9 @@ type itemType struct {
 }
 
 type ItemTypeValidator struct {
-	fieldNames map[string]string
-	itemType   map[string]itemType
+	itemTypeNames map[string]string
+	fieldNames    map[string]string
+	itemType      map[string]itemType
 }
 
 type rawItemTypeSchema struct {
@@ -35,7 +59,8 @@ type rawItemTypeSchema struct {
 type rawSchema struct {
 	ItemTypes []rawItemTypeSchema `json:"itemTypes"`
 	Locales   map[string]struct {
-		Fields map[string]string `json:"fields"`
+		Fields    map[string]string `json:"fields"`
+		ItemTypes map[string]string `json:"itemTypes"`
 	} `json:"locales"`
 }
 
@@ -49,6 +74,12 @@ func (it *ItemTypeValidator) loadSchema(data []byte) error {
 		return fmt.Errorf("failed to parse schema json: %w", err)
 	}
 
+	allItemTypes := make(fieldList, 0, len(raw.ItemTypes))
+	for _, rawType := range raw.ItemTypes {
+		allItemTypes = append(allItemTypes, rawType.ItemType)
+	}
+	slices.Sort(allItemTypes)
+
 	it.itemType = make(map[string]itemType, len(raw.ItemTypes))
 	for _, rawType := range raw.ItemTypes {
 		fields := make(fieldList, 0, len(rawType.Fields))
@@ -61,6 +92,18 @@ func (it *ItemTypeValidator) loadSchema(data []byte) error {
 				baseToField[f.BaseField] = f.Field
 			}
 		}
+		if rawType.ItemType == "note" {
+			if !slices.Contains(fields, "note") {
+				fields = append(fields, "note")
+			}
+		}
+		if rawType.ItemType == "attachment" {
+			for _, af := range []string{"linkMode", "note", "contentType", "charset", "filename", "md5", "mtime"} {
+				if !slices.Contains(fields, af) {
+					fields = append(fields, af)
+				}
+			}
+		}
 		slices.Sort(fields)
 
 		creators := make(fieldList, 0, len(rawType.CreatorTypes))
@@ -70,6 +113,7 @@ func (it *ItemTypeValidator) loadSchema(data []byte) error {
 		slices.Sort(creators)
 
 		it.itemType[rawType.ItemType] = itemType{
+			itemTypes:   allItemTypes,
 			typeFields:  fields,
 			creatorType: creators,
 			baseFields:  baseFields,
@@ -78,8 +122,14 @@ func (it *ItemTypeValidator) loadSchema(data []byte) error {
 	}
 
 	it.fieldNames = make(map[string]string)
-	if enUS, ok := raw.Locales["en-US"]; ok && enUS.Fields != nil {
-		maps.Copy(it.fieldNames, enUS.Fields)
+	it.itemTypeNames = make(map[string]string)
+	if enUS, ok := raw.Locales["en-US"]; ok {
+		if enUS.Fields != nil {
+			maps.Copy(it.fieldNames, enUS.Fields)
+		}
+		if enUS.ItemTypes != nil {
+			maps.Copy(it.itemTypeNames, enUS.ItemTypes)
+		}
 	}
 
 	return nil
@@ -97,6 +147,15 @@ func NewItemTypeValidatorFromData(data []byte) (*ItemTypeValidator, error) {
 		return nil, err
 	}
 	return it, nil
+}
+
+// HasItemType returns true if itemTypeName is recognized by the validator.
+func (it *ItemTypeValidator) HasItemType(itemTypeName string) bool {
+	if it == nil || it.itemType == nil {
+		return false
+	}
+	_, ok := it.itemType[itemTypeName]
+	return ok
 }
 
 // HasField returns true if field is valid for itemTypeName.
@@ -180,11 +239,27 @@ func (it *ItemTypeValidator) getItemType(itemTypeName string) (itemType, bool) {
 	return entry, ok
 }
 
+// GetItemTypes returns a sorted slice of all allowed item types.
+func (it *ItemTypeValidator) GetItemTypes() []string {
+	keys := slices.Collect(maps.Keys(it.itemType))
+	slices.Sort(keys)
+	return keys
+}
+
 // GetFieldName returns the en-US localized label for field.
 func (it *ItemTypeValidator) GetFieldName(field string) (string, bool) {
 	if it == nil || it.fieldNames == nil {
 		return "", false
 	}
 	name, ok := it.fieldNames[field]
+	return name, ok
+}
+
+// GetItemTypeName returns the en-US localized label for itemTypeName.
+func (it *ItemTypeValidator) GetItemTypeName(itemTypeName string) (string, bool) {
+	if it == nil || it.itemTypeNames == nil {
+		return "", false
+	}
+	name, ok := it.itemTypeNames[itemTypeName]
 	return name, ok
 }

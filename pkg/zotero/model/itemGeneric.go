@@ -8,6 +8,22 @@ import (
 	"emperror.dev/errors"
 )
 
+func NewItemGeneric() *ItemGeneric {
+	return &ItemGeneric{
+		ExtraFields: make(map[string]string),
+	}
+}
+
+func NewItemGenericWithData(data []byte) (*ItemGeneric, error) {
+	item := NewItemGeneric()
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, item); err != nil {
+			return nil, errors.Wrap(err, "failed to unmarshal item")
+		}
+	}
+	return item, nil
+}
+
 // ItemGeneric stores the common Zotero item fields and arbitrary item-type
 // fields while preserving the original JSON representation.
 type ItemGeneric struct {
@@ -32,6 +48,34 @@ type ItemGeneric struct {
 
 	// Dynamic schema fields
 	ExtraFields map[string]string `json:"-"`
+}
+
+var knownGenericFields = []string{
+	"key",
+	"version",
+	"itemType",
+	"tags",
+	"relations",
+	"parentItem",
+	"collections",
+	"dateAdded",
+	"dateModified",
+	"creators",
+
+	"title",
+	"abstractNote",
+	"date",
+	"url",
+	"extra",
+	"shortTitle",
+
+	"linkMode",
+	"note",
+	"contentType",
+	"charset",
+	"filename",
+	"md5",
+	"mtime",
 }
 
 type itemGenericKnown struct {
@@ -123,31 +167,9 @@ func (item *ItemGeneric) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	delete(raw, "key")
-	delete(raw, "version")
-	delete(raw, "itemType")
-	delete(raw, "tags")
-	delete(raw, "relations")
-	delete(raw, "parentItem")
-	delete(raw, "collections")
-	delete(raw, "dateAdded")
-	delete(raw, "dateModified")
-	delete(raw, "creators")
-
-	delete(raw, "title")
-	delete(raw, "abstractNote")
-	delete(raw, "date")
-	delete(raw, "url")
-	delete(raw, "extra")
-	delete(raw, "shortTitle")
-
-	delete(raw, "linkMode")
-	delete(raw, "note")
-	delete(raw, "contentType")
-	delete(raw, "charset")
-	delete(raw, "filename")
-	delete(raw, "md5")
-	delete(raw, "mtime")
+	for _, f := range knownGenericFields {
+		delete(raw, f)
+	}
 
 	if len(raw) > 0 {
 		extra := make(map[string]string, len(raw))
@@ -364,62 +386,53 @@ func (item *ItemGeneric) Delete(field string) {
 
 // Validate checks the item against the embedded Zotero schema.
 func (item *ItemGeneric) Validate() error {
+	return item.ValidateWith(GetItemTypeValidator())
+}
+
+// ValidateWith checks the item against the provided ItemTypeValidator.
+func (item *ItemGeneric) ValidateWith(val *ItemTypeValidator) error {
+	if val == nil {
+		return fmt.Errorf("validator is nil")
+	}
 	if item.ItemType == "" {
 		return fmt.Errorf("itemType is required")
 	}
-	schema := GetSchema()
-	if !schema.IsValidItemType(item.ItemType) {
+	if !val.HasItemType(item.ItemType) {
 		return fmt.Errorf("invalid itemType %q", item.ItemType)
 	}
 
 	for _, c := range item.Creators {
-		if c.CreatorType != "" && !schema.IsValidCreatorType(item.ItemType, c.CreatorType) {
+		if c.CreatorType != "" && !val.HasCreatorType(item.ItemType, c.CreatorType) {
 			return fmt.Errorf("creatorType %q is not valid for itemType %q", c.CreatorType, item.ItemType)
 		}
 	}
 
-	if item.Title != "" && !schema.IsValidField(item.ItemType, "title") {
-		return fmt.Errorf("field 'title' is not valid for itemType %q", item.ItemType)
+	checkFields := []struct {
+		name    string
+		present bool
+	}{
+		{"title", item.Title != ""},
+		{"abstractNote", item.AbstractNote != ""},
+		{"date", item.Date != ""},
+		{"url", item.Url != ""},
+		{"extra", item.Extra != ""},
+		{"shortTitle", item.ShortTitle != ""},
+		{"linkMode", item.LinkMode != ""},
+		{"note", item.Note != ""},
+		{"contentType", item.ContentType != ""},
+		{"charset", item.Charset != ""},
+		{"filename", item.Filename != ""},
+		{"md5", item.MD5 != ""},
+		{"mtime", item.MTime != 0},
 	}
-	if item.AbstractNote != "" && !schema.IsValidField(item.ItemType, "abstractNote") {
-		return fmt.Errorf("field 'abstractNote' is not valid for itemType %q", item.ItemType)
-	}
-	if item.Date != "" && !schema.IsValidField(item.ItemType, "date") {
-		return fmt.Errorf("field 'date' is not valid for itemType %q", item.ItemType)
-	}
-	if item.Url != "" && !schema.IsValidField(item.ItemType, "url") {
-		return fmt.Errorf("field 'url' is not valid for itemType %q", item.ItemType)
-	}
-	if item.Extra != "" && !schema.IsValidField(item.ItemType, "extra") {
-		return fmt.Errorf("field 'extra' is not valid for itemType %q", item.ItemType)
-	}
-	if item.ShortTitle != "" && !schema.IsValidField(item.ItemType, "shortTitle") {
-		return fmt.Errorf("field 'shortTitle' is not valid for itemType %q", item.ItemType)
-	}
-	if item.LinkMode != "" && !schema.IsValidField(item.ItemType, "linkMode") {
-		return fmt.Errorf("field 'linkMode' is not valid for itemType %q", item.ItemType)
-	}
-	if item.Note != "" && !schema.IsValidField(item.ItemType, "note") {
-		return fmt.Errorf("field 'note' is not valid for itemType %q", item.ItemType)
-	}
-	if item.ContentType != "" && !schema.IsValidField(item.ItemType, "contentType") {
-		return fmt.Errorf("field 'contentType' is not valid for itemType %q", item.ItemType)
-	}
-	if item.Charset != "" && !schema.IsValidField(item.ItemType, "charset") {
-		return fmt.Errorf("field 'charset' is not valid for itemType %q", item.ItemType)
-	}
-	if item.Filename != "" && !schema.IsValidField(item.ItemType, "filename") {
-		return fmt.Errorf("field 'filename' is not valid for itemType %q", item.ItemType)
-	}
-	if item.MD5 != "" && !schema.IsValidField(item.ItemType, "md5") {
-		return fmt.Errorf("field 'md5' is not valid for itemType %q", item.ItemType)
-	}
-	if item.MTime != 0 && !schema.IsValidField(item.ItemType, "mtime") {
-		return fmt.Errorf("field 'mtime' is not valid for itemType %q", item.ItemType)
+	for _, cf := range checkFields {
+		if cf.present && !val.HasField(item.ItemType, cf.name) {
+			return fmt.Errorf("field %q is not valid for itemType %q", cf.name, item.ItemType)
+		}
 	}
 
 	for f := range item.ExtraFields {
-		if !schema.IsValidField(item.ItemType, f) {
+		if !val.HasField(item.ItemType, f) {
 			return fmt.Errorf("field %q is not valid for itemType %q", f, item.ItemType)
 		}
 	}

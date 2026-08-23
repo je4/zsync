@@ -16,6 +16,12 @@ func TestItemTypeValidatorInternalSorting(t *testing.T) {
 	}
 
 	for typeName, it := range checker.itemType {
+		if !slices.IsSorted(it.itemTypes) {
+			t.Errorf("itemType %q itemTypes is not sorted: %v", typeName, it.itemTypes)
+		}
+		if len(it.itemTypes) != len(checker.itemType) {
+			t.Errorf("itemType %q itemTypes length %d does not match total itemTypes %d", typeName, len(it.itemTypes), len(checker.itemType))
+		}
 		if !slices.IsSorted(it.typeFields) {
 			t.Errorf("itemType %q typeFields is not sorted: %v", typeName, it.typeFields)
 		}
