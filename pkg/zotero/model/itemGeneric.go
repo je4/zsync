@@ -8,14 +8,26 @@ import (
 	"emperror.dev/errors"
 )
 
-func NewItemGeneric() *ItemGeneric {
-	return &ItemGeneric{
-		ExtraFields: make(map[string]string),
-	}
+func NewItemGeneric(itemType string) (*ItemGeneric, error) {
+	return NewItemGenericWithValidator(itemType, GetItemTypeValidator())
 }
-
-func NewItemGenericWithData(data []byte) (*ItemGeneric, error) {
-	item := NewItemGeneric()
+func NewItemGenericWithValidator(itemType string, validator *ItemTypeValidator) (*ItemGeneric, error) {
+	if !validator.HasItemType(itemType) {
+		return nil, errors.Errorf("invalid item type: %s", itemType)
+	}
+	return &ItemGeneric{
+		ItemType:    itemType,
+		ExtraFields: make(map[string]string),
+	}, nil
+}
+func NewItemGenericWithData(itemType string, data []byte) (*ItemGeneric, error) {
+	return NewItemGenericWithDataValidator(itemType, data, GetItemTypeValidator())
+}
+func NewItemGenericWithDataValidator(itemType string, data []byte, validator *ItemTypeValidator) (*ItemGeneric, error) {
+	item, err := NewItemGenericWithValidator(itemType, validator)
+	if err != nil {
+		return nil, err
+	}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, item); err != nil {
 			return nil, errors.Wrap(err, "failed to unmarshal item")
@@ -269,7 +281,7 @@ func (item *ItemGeneric) GetString(field string) string {
 	return val
 }
 
-// Setx assigns a raw field value.
+// Set assigns a raw field value.
 func (item *ItemGeneric) Set(field, val string) error {
 	validator := GetItemTypeValidator()
 	if !validator.HasField(item.ItemType, field) {
@@ -327,6 +339,17 @@ func (item *ItemGeneric) Set(field, val string) error {
 		}
 	}
 	return nil
+}
+
+// SetFields assigns multiple fields to their corresponding values and returns an error if any field assignment fails.
+func (item *ItemGeneric) SetFields(fields map[string]string) error {
+	var errs []error
+	for field, val := range fields {
+		if err := item.Set(field, val); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Combine(errs...)
 }
 
 // Delete removes a field from the item.
@@ -392,6 +415,7 @@ func (item *ItemGeneric) Validate() error {
 
 // ValidateWith checks the item against the provided ItemTypeValidator.
 func (item *ItemGeneric) ValidateWith(val *ItemTypeValidator) error {
+	var errs []error
 	if val == nil {
 		return fmt.Errorf("validator is nil")
 	}
@@ -404,7 +428,7 @@ func (item *ItemGeneric) ValidateWith(val *ItemTypeValidator) error {
 
 	for _, c := range item.Creators {
 		if c.CreatorType != "" && !val.HasCreatorType(item.ItemType, c.CreatorType) {
-			return fmt.Errorf("creatorType %q is not valid for itemType %q", c.CreatorType, item.ItemType)
+			errs = append(errs, fmt.Errorf("creatorType %q is not valid for itemType %q", c.CreatorType, item.ItemType))
 		}
 	}
 
@@ -428,15 +452,15 @@ func (item *ItemGeneric) ValidateWith(val *ItemTypeValidator) error {
 	}
 	for _, cf := range checkFields {
 		if cf.present && !val.HasField(item.ItemType, cf.name) {
-			return fmt.Errorf("field %q is not valid for itemType %q", cf.name, item.ItemType)
+			errs = append(errs, fmt.Errorf("field %q is not valid for itemType %q", cf.name, item.ItemType))
 		}
 	}
 
 	for f := range item.ExtraFields {
 		if !val.HasField(item.ItemType, f) {
-			return fmt.Errorf("field %q is not valid for itemType %q", f, item.ItemType)
+			errs = append(errs, fmt.Errorf("field %q is not valid for itemType %q", f, item.ItemType))
 		}
 	}
 
-	return nil
+	return errors.Combine(errs...)
 }

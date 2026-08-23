@@ -237,12 +237,11 @@ func TestCollectionDataVersionSerialization(t *testing.T) {
 
 func TestItemGenericVersionSerialization(t *testing.T) {
 	// Case 1: New item creation (Key == "", Version == 0) -> omit key and version
-	itemNew := ItemGeneric{
-		Key:      "",
-		Version:  0,
-		ItemType: "book",
-		Title:    "New Book",
+	itemNew, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("failed to create item: %v", err)
 	}
+	itemNew.Title = "New Book"
 	bytesNew, err := json.Marshal(itemNew)
 	if err != nil {
 		t.Fatalf("failed to marshal ItemGeneric: %v", err)
@@ -264,12 +263,13 @@ func TestItemGenericVersionSerialization(t *testing.T) {
 	}
 
 	// Case 2: Existing item update (Key != "", Version > 0) -> retain key and version
-	itemExisting := ItemGeneric{
-		Key:      "ITEM123",
-		Version:  45,
-		ItemType: "book",
-		Title:    "Existing Book",
+	itemExisting, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("failed to create item: %v", err)
 	}
+	itemExisting.Key = "ITEM123"
+	itemExisting.Version = 45
+	itemExisting.Title = "Existing Book"
 	bytesExisting, err := json.Marshal(itemExisting)
 	if err != nil {
 		t.Fatalf("failed to marshal ItemGeneric: %v", err)
@@ -287,24 +287,23 @@ func TestItemGenericVersionSerialization(t *testing.T) {
 }
 
 func TestItemDataAttachmentSerialization(t *testing.T) {
-	genAtt := ItemGeneric{
-		ItemDataBase: ItemDataBase{
-			Key:        "ATT12345",
-			Version:    5,
-			ItemType:   "attachment",
-			ParentItem: "PARENT999",
-			Tags: []ItemTag{
-				{Tag: "pdf"},
-			},
-		},
-		Title:       "Research Paper Attachment.pdf",
-		LinkMode:    "imported_file",
-		ContentType: "application/pdf",
-		Charset:     "utf-8",
-		Filename:    "paper.pdf",
-		MD5:         "d41d8cd98f00b204e9800998ecf8427e",
-		MTime:       1609459200000,
+	genAtt, err := NewItemGeneric("attachment")
+	if err != nil {
+		t.Fatalf("failed to create item: %v", err)
 	}
+	genAtt.Key = "ATT12345"
+	genAtt.Version = 5
+	genAtt.ParentItem = "PARENT999"
+	genAtt.Tags = []ItemTag{
+		{Tag: "pdf"},
+	}
+	genAtt.Title = "Research Paper Attachment.pdf"
+	genAtt.LinkMode = "imported_file"
+	genAtt.ContentType = "application/pdf"
+	genAtt.Charset = "utf-8"
+	genAtt.Filename = "paper.pdf"
+	genAtt.MD5 = "d41d8cd98f00b204e9800998ecf8427e"
+	genAtt.MTime = 1609459200000
 
 	attBytes, err := json.Marshal(genAtt)
 	if err != nil {
@@ -364,7 +363,10 @@ func TestText2Metadata(t *testing.T) {
 }
 
 func TestItemGenericGetSetDelete(t *testing.T) {
-	var item ItemGeneric
+	item, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("unexpected error creating ItemGeneric: %v", err)
+	}
 
 	// Test core field direct & dynamic access
 	item.Title = "Original Title"
@@ -372,7 +374,9 @@ func TestItemGenericGetSetDelete(t *testing.T) {
 		t.Errorf("expected 'Original Title', got '%s'", item.GetString("title"))
 	}
 
-	item.Set("title", "New Title")
+	if err := item.Set("title", "New Title"); err != nil {
+		t.Fatalf("unexpected error setting title: %v", err)
+	}
 	if item.Title != "New Title" {
 		t.Errorf("expected 'New Title', got '%s'", item.Title)
 	}
@@ -381,9 +385,15 @@ func TestItemGenericGetSetDelete(t *testing.T) {
 	}
 
 	// Test dynamic ExtraFields access
-	item.Set("publisher", "Springer")
-	item.Set("DOI", "10.1000/182")
-	item.Set("numPages", "350")
+	if err := item.Set("publisher", "Springer"); err != nil {
+		t.Fatalf("unexpected error setting publisher: %v", err)
+	}
+	if err := item.Set("DOI", "10.1000/182"); err != nil {
+		t.Fatalf("unexpected error setting DOI: %v", err)
+	}
+	if err := item.Set("numPages", "350"); err != nil {
+		t.Fatalf("unexpected error setting numPages: %v", err)
+	}
 
 	if item.GetString("publisher") != "Springer" {
 		t.Errorf("expected 'Springer', got '%s'", item.GetString("publisher"))
@@ -407,6 +417,156 @@ func TestItemGenericGetSetDelete(t *testing.T) {
 	}
 }
 
+func TestItemGenericSetErrors(t *testing.T) {
+	tests := []struct {
+		name        string
+		itemType    string
+		field       string
+		val         string
+		expectedErr string
+	}{
+		{
+			name:        "invalid field for book",
+			itemType:    "book",
+			field:       "runningTime",
+			val:         "120 mins",
+			expectedErr: "field runningTime is not valid for item type book",
+		},
+		{
+			name:        "attachment field for book",
+			itemType:    "book",
+			field:       "contentType",
+			val:         "application/pdf",
+			expectedErr: "field contentType is not valid for item type book",
+		},
+		{
+			name:        "book field for artwork",
+			itemType:    "artwork",
+			field:       "ISBN",
+			val:         "978-0132350884",
+			expectedErr: "field ISBN is not valid for item type artwork",
+		},
+		{
+			name:        "book field for attachment",
+			itemType:    "attachment",
+			field:       "publisher",
+			val:         "Springer",
+			expectedErr: "field publisher is not valid for item type attachment",
+		},
+		{
+			name:        "empty itemType",
+			itemType:    "",
+			field:       "title",
+			val:         "Some Title",
+			expectedErr: "field title is not valid for item type ",
+		},
+		{
+			name:        "non-existent itemType",
+			itemType:    "nonExistentType",
+			field:       "title",
+			val:         "Some Title",
+			expectedErr: "field title is not valid for item type nonExistentType",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			item := ItemGeneric{
+				ItemDataBase: ItemDataBase{
+					ItemType: tt.itemType,
+				},
+			}
+			err := item.Set(tt.field, tt.val)
+			if err == nil {
+				t.Fatalf("expected error for field %q on itemType %q, got nil", tt.field, tt.itemType)
+			}
+			if err.Error() != tt.expectedErr {
+				t.Errorf("expected error %q, got %q", tt.expectedErr, err.Error())
+			}
+
+			// Verify field was not set
+			if val, ok := item.Get(tt.field); ok && val != "" {
+				t.Errorf("expected field %q to not be set, got %q", tt.field, val)
+			}
+		})
+	}
+}
+
+func TestItemGenericSetMap(t *testing.T) {
+	t.Run("valid core and extra fields", func(t *testing.T) {
+		item, err := NewItemGeneric("book")
+		if err != nil {
+			t.Fatalf("unexpected error creating ItemGeneric: %v", err)
+		}
+
+		fields := map[string]string{
+			"title":        "The Go Programming Language",
+			"abstractNote": "An authoritative introduction to Go",
+			"date":         "2015",
+			"url":          "https://golang.org",
+			"publisher":    "Addison-Wesley",
+			"ISBN":         "978-0134190440",
+			"numPages":     "380",
+		}
+
+		if err := item.SetFields(fields); err != nil {
+			t.Fatalf("unexpected error from SetMap: %v", err)
+		}
+
+		for k, expected := range fields {
+			got, ok := item.Get(k)
+			if !ok || got != expected {
+				t.Errorf("field %q: expected %q (ok=true), got %q (ok=%v)", k, expected, got, ok)
+			}
+		}
+
+		if item.Title != "The Go Programming Language" {
+			t.Errorf("expected Title to be set, got %q", item.Title)
+		}
+	})
+
+	t.Run("empty map succeeds", func(t *testing.T) {
+		item, err := NewItemGeneric("book")
+		if err != nil {
+			t.Fatalf("unexpected error creating ItemGeneric: %v", err)
+		}
+
+		if err := item.SetFields(nil); err != nil {
+			t.Errorf("expected nil for empty map, got: %v", err)
+		}
+		if err := item.SetFields(map[string]string{}); err != nil {
+			t.Errorf("expected nil for empty map, got: %v", err)
+		}
+	})
+
+	t.Run("invalid fields return combined errors", func(t *testing.T) {
+		item, err := NewItemGeneric("book")
+		if err != nil {
+			t.Fatalf("unexpected error creating ItemGeneric: %v", err)
+		}
+
+		fields := map[string]string{
+			"title":       "Valid Book Title",
+			"runningTime": "120 mins",
+			"contentType": "application/pdf",
+		}
+
+		err = item.SetFields(fields)
+		if err == nil {
+			t.Fatal("expected error from SetMap with invalid fields, got nil")
+		}
+
+		if !strings.Contains(err.Error(), "runningTime") || !strings.Contains(err.Error(), "contentType") {
+			t.Errorf("expected error to mention both invalid fields, got: %v", err)
+		}
+
+		// Valid field should still be set
+		if item.Title != "Valid Book Title" {
+			t.Errorf("expected valid field 'title' to be set, got %q", item.Title)
+		}
+	})
+}
+
 func TestItemGenericJSONRoundtripDynamicFields(t *testing.T) {
 	inputJSON := `{
 		"key": "ITEM456",
@@ -427,9 +587,9 @@ func TestItemGenericJSONRoundtripDynamicFields(t *testing.T) {
 		"relations": {}
 	}`
 
-	var item ItemGeneric
-	if err := json.Unmarshal([]byte(inputJSON), &item); err != nil {
-		t.Fatalf("failed to unmarshal ItemGeneric: %v", err)
+	item, err := NewItemGenericWithData("book", []byte(inputJSON))
+	if err != nil {
+		t.Fatalf("failed to create ItemGeneric with data: %v", err)
 	}
 
 	// Verify core fields
@@ -481,22 +641,146 @@ func TestItemGenericJSONRoundtripDynamicFields(t *testing.T) {
 	}
 }
 
+func TestNewItemGenericConstructors(t *testing.T) {
+	// Valid itemType
+	item, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("expected valid item creation, got: %v", err)
+	}
+	if item.ItemType != "book" {
+		t.Errorf("expected itemType 'book', got %q", item.ItemType)
+	}
+	if item.ExtraFields == nil {
+		t.Error("expected ExtraFields map to be initialized")
+	}
+
+	// Invalid itemType
+	_, err = NewItemGeneric("unknownTypeXYZ")
+	if err == nil {
+		t.Fatal("expected error for unknown itemType, got nil")
+	}
+	if err.Error() != "invalid item type: unknownTypeXYZ" {
+		t.Errorf("expected 'invalid item type: unknownTypeXYZ', got %q", err.Error())
+	}
+
+	// NewItemGenericWithData valid
+	bookJSON := []byte(`{"title":"The Go Programming Language","publisher":"Addison-Wesley"}`)
+	itemData, err := NewItemGenericWithData("book", bookJSON)
+	if err != nil {
+		t.Fatalf("expected valid item with data, got: %v", err)
+	}
+	if itemData.Title != "The Go Programming Language" {
+		t.Errorf("expected Title 'The Go Programming Language', got %q", itemData.Title)
+	}
+	if itemData.GetString("publisher") != "Addison-Wesley" {
+		t.Errorf("expected publisher 'Addison-Wesley', got %q", itemData.GetString("publisher"))
+	}
+
+	// NewItemGenericWithData invalid itemType
+	_, err = NewItemGenericWithData("unknownTypeXYZ", bookJSON)
+	if err == nil {
+		t.Fatal("expected error for unknown itemType in NewItemGenericWithData, got nil")
+	}
+
+	// NewItemGenericWithData invalid JSON
+	_, err = NewItemGenericWithData("book", []byte(`{invalid-json`))
+	if err == nil {
+		t.Fatal("expected error for invalid JSON in NewItemGenericWithData, got nil")
+	}
+
+	// Custom validator with NewItemGenericWithValidator & NewItemGenericWithDataValidator
+	customJSON := []byte(`{
+		"itemTypes": [
+			{
+				"itemType": "customReport",
+				"fields": [
+					{"field": "title"},
+					{"field": "reportNumber"}
+				]
+			}
+		]
+	}`)
+	customVal, err := NewItemTypeValidatorFromData(customJSON)
+	if err != nil {
+		t.Fatalf("failed to create custom validator: %v", err)
+	}
+
+	customItem, err := NewItemGenericWithValidator("customReport", customVal)
+	if err != nil {
+		t.Fatalf("expected valid customReport creation, got: %v", err)
+	}
+	if customItem.ItemType != "customReport" {
+		t.Errorf("expected itemType 'customReport', got %q", customItem.ItemType)
+	}
+
+	_, err = NewItemGenericWithValidator("unknownCustom", customVal)
+	if err == nil {
+		t.Fatal("expected error for unknown custom item type, got nil")
+	}
+
+	reportJSON := []byte(`{"title":"Annual Report","reportNumber":"REP-2026-01"}`)
+	customData, err := NewItemGenericWithDataValidator("customReport", reportJSON, customVal)
+	if err != nil {
+		t.Fatalf("expected valid custom item with data, got: %v", err)
+	}
+	if customData.Title != "Annual Report" {
+		t.Errorf("expected Title 'Annual Report', got %q", customData.Title)
+	}
+	if customData.GetString("reportNumber") != "REP-2026-01" {
+		t.Errorf("expected reportNumber 'REP-2026-01', got %q", customData.GetString("reportNumber"))
+	}
+}
+
 func TestItemGenericValidation(t *testing.T) {
 	// Valid book
-	validBook := ItemGeneric{
-		ItemDataBase: ItemDataBase{
-			ItemType: "book",
-			Creators: []ItemDataPerson{
-				{CreatorType: "author", LastName: "Martin"},
-			},
-		},
-		Title: "Clean Architecture",
+	validBook, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("unexpected error creating book: %v", err)
 	}
-	validBook.Set("publisher", "Prentice Hall")
-	validBook.Set("ISBN", "9780134494166")
+	validBook.Creators = []ItemDataPerson{
+		{CreatorType: "author", LastName: "Martin"},
+	}
+	validBook.Title = "Clean Architecture"
+	if err := validBook.SetFields(map[string]string{
+		"publisher": "Prentice Hall",
+		"ISBN":      "9780134494166",
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	if err := validBook.Validate(); err != nil {
 		t.Errorf("expected valid book to pass validation, got: %v", err)
+	}
+
+	// Valid attachment
+	validAtt, err := NewItemGeneric("attachment")
+	if err != nil {
+		t.Fatalf("unexpected error creating attachment: %v", err)
+	}
+	validAtt.ParentItem = "PARENT123"
+	validAtt.Title = "Document.pdf"
+	validAtt.LinkMode = "imported_file"
+	validAtt.ContentType = "application/pdf"
+	validAtt.Filename = "doc.pdf"
+	validAtt.MD5 = "d41d8cd98f00b204e9800998ecf8427e"
+	validAtt.MTime = 1609459200000
+	if err := validAtt.Validate(); err != nil {
+		t.Errorf("expected valid attachment to pass validation, got: %v", err)
+	}
+
+	// Nil validator
+	if err := validBook.ValidateWith(nil); err == nil {
+		t.Error("expected nil validator to fail validation")
+	} else if err.Error() != "validator is nil" {
+		t.Errorf("expected 'validator is nil', got %q", err.Error())
+	}
+
+	// Empty itemType
+	emptyItem := ItemGeneric{}
+	if err := emptyItem.Validate(); err == nil {
+		t.Error("expected empty itemType to fail validation")
+	} else if err.Error() != "itemType is required" {
+		t.Errorf("expected 'itemType is required', got %q", err.Error())
 	}
 
 	// Invalid itemType
@@ -507,38 +791,49 @@ func TestItemGenericValidation(t *testing.T) {
 	}
 	if err := invalidType.Validate(); err == nil {
 		t.Error("expected invalid itemType to fail validation")
+	} else if err.Error() != `invalid itemType "unknownItemTypeXYZ"` {
+		t.Errorf("expected 'invalid itemType \"unknownItemTypeXYZ\"', got %q", err.Error())
 	}
 
-	// Invalid field for itemType
-	invalidField := ItemGeneric{
-		ItemDataBase: ItemDataBase{
-			ItemType: "book",
-		},
-		Title: "Book with invalid field",
+	// Invalid field for itemType in ExtraFields
+	invalidField, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("unexpected error creating book: %v", err)
 	}
-	invalidField.Set("runningTime", "120 mins") // runningTime is not valid for book
+	invalidField.Title = "Book with invalid field"
+	invalidField.ExtraFields["runningTime"] = "120 mins" // runningTime is not valid for book
 	if err := invalidField.Validate(); err == nil {
 		t.Error("expected invalid field for book to fail validation")
+	} else if err.Error() != `field "runningTime" is not valid for itemType "book"` {
+		t.Errorf("expected 'field \"runningTime\" is not valid for itemType \"book\"', got %q", err.Error())
+	}
+
+	// Invalid struct field for itemType (e.g. filename on a book)
+	invalidStructField, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("unexpected error creating book: %v", err)
+	}
+	invalidStructField.Title = "Book with attachment field"
+	invalidStructField.Filename = "paper.pdf"
+	if err := invalidStructField.Validate(); err == nil {
+		t.Error("expected invalid struct field for book to fail validation")
+	} else if err.Error() != `field "filename" is not valid for itemType "book"` {
+		t.Errorf("expected 'field \"filename\" is not valid for itemType \"book\"', got %q", err.Error())
 	}
 
 	// Invalid creatorType for itemType
-	invalidCreator := ItemGeneric{
-		ItemDataBase: ItemDataBase{
-			ItemType: "book",
-			Creators: []ItemDataPerson{
-				{CreatorType: "programmer", LastName: "Dev"},
-			},
-		},
-		Title: "Book with invalid creator",
+	invalidCreator, err := NewItemGeneric("book")
+	if err != nil {
+		t.Fatalf("unexpected error creating book: %v", err)
 	}
+	invalidCreator.Creators = []ItemDataPerson{
+		{CreatorType: "programmer", LastName: "Dev"},
+	}
+	invalidCreator.Title = "Book with invalid creator"
 	if err := invalidCreator.Validate(); err == nil {
 		t.Error("expected invalid creatorType for book to fail validation")
-	}
-
-	// Empty itemType
-	emptyItem := ItemGeneric{}
-	if err := emptyItem.Validate(); err == nil {
-		t.Error("expected empty itemType to fail validation")
+	} else if err.Error() != `creatorType "programmer" is not valid for itemType "book"` {
+		t.Errorf("expected 'creatorType \"programmer\" is not valid for itemType \"book\"', got %q", err.Error())
 	}
 
 	// Custom validator
@@ -561,10 +856,12 @@ func TestItemGenericValidation(t *testing.T) {
 		t.Fatalf("failed to create custom validator: %v", err)
 	}
 
-	customItem := NewItemGeneric()
-	customItem.ItemType = "customPaper"
+	customItem, err := NewItemGenericWithValidator("customPaper", customVal)
+	if err != nil {
+		t.Fatalf("failed to create custom item: %v", err)
+	}
 	customItem.Title = "My Paper"
-	customItem.Set("customField", "value")
+	customItem.ExtraFields = map[string]string{"customField": "value"}
 	customItem.Creators = []ItemDataPerson{{CreatorType: "writer", LastName: "Smith"}}
 
 	if err := customItem.ValidateWith(customVal); err != nil {
@@ -572,8 +869,19 @@ func TestItemGenericValidation(t *testing.T) {
 	}
 
 	// Invalid field with custom validator
-	customItem.Set("invalidCustomField", "bad")
+	customItem.ExtraFields["invalidCustomField"] = "bad"
 	if err := customItem.ValidateWith(customVal); err == nil {
 		t.Error("expected invalid field with custom validator to fail validation")
+	} else if err.Error() != `field "invalidCustomField" is not valid for itemType "customPaper"` {
+		t.Errorf("expected 'field \"invalidCustomField\" is not valid for itemType \"customPaper\"', got %q", err.Error())
+	}
+
+	// Invalid creatorType with custom validator
+	delete(customItem.ExtraFields, "invalidCustomField")
+	customItem.Creators = []ItemDataPerson{{CreatorType: "director", LastName: "Nolan"}}
+	if err := customItem.ValidateWith(customVal); err == nil {
+		t.Error("expected invalid creatorType with custom validator to fail validation")
+	} else if err.Error() != `creatorType "director" is not valid for itemType "customPaper"` {
+		t.Errorf("expected 'creatorType \"director\" is not valid for itemType \"customPaper\"', got %q", err.Error())
 	}
 }
