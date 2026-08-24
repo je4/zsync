@@ -62,76 +62,87 @@ type ItemGeneric struct {
 	ExtraFields map[string]string `json:"-"`
 }
 
-var knownGenericFields = []string{
-	"key",
-	"version",
-	"itemType",
-	"tags",
-	"relations",
-	"parentItem",
-	"collections",
-	"dateAdded",
-	"dateModified",
-	"creators",
-
-	"title",
-	"abstractNote",
-	"date",
-	"url",
-	"extra",
-	"shortTitle",
-
-	"linkMode",
-	"note",
-	"contentType",
-	"charset",
-	"filename",
-	"md5",
-	"mtime",
+type genericFieldAccessor struct {
+	get         func(*ItemGeneric) (string, bool)
+	set         func(*ItemGeneric, string) error
+	clear       func(*ItemGeneric)
+	schemaField bool
 }
 
-type itemGenericKnown struct {
-	ItemDataBase
+func stringField(ref func(*ItemGeneric) *string, schemaField bool) genericFieldAccessor {
+	return genericFieldAccessor{
+		get: func(item *ItemGeneric) (string, bool) {
+			value := *ref(item)
+			return value, value != ""
+		},
+		set: func(item *ItemGeneric, value string) error {
+			*ref(item) = value
+			return nil
+		},
+		clear:       func(item *ItemGeneric) { *ref(item) = "" },
+		schemaField: schemaField,
+	}
+}
 
-	Title        string `json:"title,omitempty"`
-	AbstractNote string `json:"abstractNote,omitempty"`
-	Date         string `json:"date,omitempty"`
-	Url          string `json:"url,omitempty"`
-	Extra        string `json:"extra,omitempty"`
-	ShortTitle   string `json:"shortTitle,omitempty"`
+func int64Field(ref func(*ItemGeneric) *int64, schemaField bool) genericFieldAccessor {
+	return genericFieldAccessor{
+		get: func(item *ItemGeneric) (string, bool) {
+			value := *ref(item)
+			return strconv.FormatInt(value, 10), value != 0
+		},
+		set: func(item *ItemGeneric, value string) error {
+			parsed, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return errors.Wrap(err, "invalid integer value")
+			}
+			*ref(item) = parsed
+			return nil
+		},
+		clear:       func(item *ItemGeneric) { *ref(item) = 0 },
+		schemaField: schemaField,
+	}
+}
 
-	LinkMode    string `json:"linkMode,omitempty"`
-	Note        string `json:"note,omitempty"`
-	ContentType string `json:"contentType,omitempty"`
-	Charset     string `json:"charset,omitempty"`
-	Filename    string `json:"filename,omitempty"`
-	MD5         string `json:"md5,omitempty"`
-	MTime       int64  `json:"mtime,omitzero"`
+func clearOnly(clear func(*ItemGeneric)) genericFieldAccessor {
+	return genericFieldAccessor{clear: clear}
+}
+
+var genericFieldAccessors = map[string]genericFieldAccessor{
+	"key":          stringField(func(i *ItemGeneric) *string { return &i.Key }, false),
+	"version":      int64Field(func(i *ItemGeneric) *int64 { return &i.Version }, false),
+	"itemType":     stringField(func(i *ItemGeneric) *string { return &i.ItemType }, false),
+	"parentItem":   stringField(func(i *ItemGeneric) *string { return &i.ParentItem }, false),
+	"dateAdded":    stringField(func(i *ItemGeneric) *string { return &i.DateAdded }, false),
+	"dateModified": stringField(func(i *ItemGeneric) *string { return &i.DateModified }, false),
+
+	"title":        stringField(func(i *ItemGeneric) *string { return &i.Title }, true),
+	"abstractNote": stringField(func(i *ItemGeneric) *string { return &i.AbstractNote }, true),
+	"date":         stringField(func(i *ItemGeneric) *string { return &i.Date }, true),
+	"url":          stringField(func(i *ItemGeneric) *string { return &i.Url }, true),
+	"extra":        stringField(func(i *ItemGeneric) *string { return &i.Extra }, true),
+	"shortTitle":   stringField(func(i *ItemGeneric) *string { return &i.ShortTitle }, true),
+	"linkMode":     stringField(func(i *ItemGeneric) *string { return &i.LinkMode }, true),
+	"note":         stringField(func(i *ItemGeneric) *string { return &i.Note }, true),
+	"contentType":  stringField(func(i *ItemGeneric) *string { return &i.ContentType }, true),
+	"charset":      stringField(func(i *ItemGeneric) *string { return &i.Charset }, true),
+	"filename":     stringField(func(i *ItemGeneric) *string { return &i.Filename }, true),
+	"md5":          stringField(func(i *ItemGeneric) *string { return &i.MD5 }, true),
+	"mtime":        int64Field(func(i *ItemGeneric) *int64 { return &i.MTime }, true),
+
+	"tags":        clearOnly(func(i *ItemGeneric) { i.Tags = nil }),
+	"creators":    clearOnly(func(i *ItemGeneric) { i.Creators = nil }),
+	"collections": clearOnly(func(i *ItemGeneric) { i.Collections = nil }),
+	"relations":   clearOnly(func(i *ItemGeneric) { i.Relations = nil }),
 }
 
 func (item ItemGeneric) MarshalJSON() ([]byte, error) {
-	known := itemGenericKnown{
-		ItemDataBase: item.ItemDataBase,
-		Title:        item.Title,
-		AbstractNote: item.AbstractNote,
-		Date:         item.Date,
-		Url:          item.Url,
-		Extra:        item.Extra,
-		ShortTitle:   item.ShortTitle,
-		LinkMode:     item.LinkMode,
-		Note:         item.Note,
-		ContentType:  item.ContentType,
-		Charset:      item.Charset,
-		Filename:     item.Filename,
-		MD5:          item.MD5,
-		MTime:        item.MTime,
-	}
+	type rawItem ItemGeneric
 
 	if len(item.ExtraFields) == 0 {
-		return json.Marshal(known)
+		return json.Marshal(rawItem(item))
 	}
 
-	knownBytes, err := json.Marshal(known)
+	knownBytes, err := json.Marshal(rawItem(item))
 	if err != nil {
 		return nil, err
 	}
@@ -154,32 +165,17 @@ func (item ItemGeneric) MarshalJSON() ([]byte, error) {
 }
 
 func (item *ItemGeneric) UnmarshalJSON(data []byte) error {
-	var known itemGenericKnown
-	if err := json.Unmarshal(data, &known); err != nil {
+	type rawItem ItemGeneric
+	if err := json.Unmarshal(data, (*rawItem)(item)); err != nil {
 		return err
 	}
-
-	item.ItemDataBase = known.ItemDataBase
-	item.Title = known.Title
-	item.AbstractNote = known.AbstractNote
-	item.Date = known.Date
-	item.Url = known.Url
-	item.Extra = known.Extra
-	item.ShortTitle = known.ShortTitle
-	item.LinkMode = known.LinkMode
-	item.Note = known.Note
-	item.ContentType = known.ContentType
-	item.Charset = known.Charset
-	item.Filename = known.Filename
-	item.MD5 = known.MD5
-	item.MTime = known.MTime
 
 	var raw map[string]any
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 
-	for _, f := range knownGenericFields {
+	for f := range genericFieldAccessors {
 		delete(raw, f)
 	}
 
@@ -214,66 +210,16 @@ func (item *ItemGeneric) GetItemType() string {
 	return item.ItemType
 }
 
-func (item *ItemGeneric) ToGeneric() *ItemGeneric {
-	return item
-}
-
-func (item *ItemGeneric) FromGeneric(gen *ItemGeneric) error {
-	if gen == nil {
-		return errors.New("cannot populate from nil ItemGeneric")
-	}
-	*item = *gen
-	return nil
-}
-
 // Get returns a field value and whether the field is present.
 func (item *ItemGeneric) Get(field string) (string, bool) {
-	switch field {
-	case "key":
-		return item.Key, item.Key != ""
-	case "version":
-		return strconv.FormatInt(item.Version, 10), item.Version != 0
-	case "itemType":
-		return item.ItemType, item.ItemType != ""
-	case "parentItem":
-		return item.ParentItem, item.ParentItem != ""
-	case "dateAdded":
-		return item.DateAdded, item.DateAdded != ""
-	case "dateModified":
-		return item.DateModified, item.DateModified != ""
-	case "title":
-		return item.Title, item.Title != ""
-	case "abstractNote":
-		return item.AbstractNote, item.AbstractNote != ""
-	case "date":
-		return item.Date, item.Date != ""
-	case "url":
-		return item.Url, item.Url != ""
-	case "extra":
-		return item.Extra, item.Extra != ""
-	case "shortTitle":
-		return item.ShortTitle, item.ShortTitle != ""
-	case "linkMode":
-		return item.LinkMode, item.LinkMode != ""
-	case "note":
-		return item.Note, item.Note != ""
-	case "contentType":
-		return item.ContentType, item.ContentType != ""
-	case "charset":
-		return item.Charset, item.Charset != ""
-	case "filename":
-		return item.Filename, item.Filename != ""
-	case "md5":
-		return item.MD5, item.MD5 != ""
-	case "mtime":
-		return strconv.FormatInt(item.MTime, 10), item.MTime != 0
-	default:
-		if item.ExtraFields == nil {
+	if accessor, ok := genericFieldAccessors[field]; ok {
+		if accessor.get == nil {
 			return "", false
 		}
-		val, ok := item.ExtraFields[field]
-		return val, ok
+		return accessor.get(item)
 	}
+	val, ok := item.ExtraFields[field]
+	return val, ok
 }
 
 func (item *ItemGeneric) GetString(field string) string {
@@ -287,56 +233,19 @@ func (item *ItemGeneric) Set(field, val string) error {
 	if !validator.HasField(item.ItemType, field) {
 		return errors.Errorf("field %s is not valid for item type %s", field, item.ItemType)
 	}
-	switch field {
-	case "key":
-		item.Key = val
-	case "version":
-		v, _ := strconv.ParseInt(val, 10, 64)
-		item.Version = v
-	case "itemType":
-		item.ItemType = val
-	case "parentItem":
-		item.ParentItem = val
-	case "dateAdded":
-		item.DateAdded = val
-	case "dateModified":
-		item.DateModified = val
-	case "title":
-		item.Title = val
-	case "abstractNote":
-		item.AbstractNote = val
-	case "date":
-		item.Date = val
-	case "url":
-		item.Url = val
-	case "extra":
-		item.Extra = val
-	case "shortTitle":
-		item.ShortTitle = val
-	case "linkMode":
-		item.LinkMode = val
-	case "note":
-		item.Note = val
-	case "contentType":
-		item.ContentType = val
-	case "charset":
-		item.Charset = val
-	case "filename":
-		item.Filename = val
-	case "md5":
-		item.MD5 = val
-	case "mtime":
-		v, _ := strconv.ParseInt(val, 10, 64)
-		item.MTime = v
-	default:
-		if val == "" {
-			delete(item.ExtraFields, field)
-		} else {
-			if item.ExtraFields == nil {
-				item.ExtraFields = make(map[string]string)
-			}
-			item.ExtraFields[field] = val
+	if accessor, ok := genericFieldAccessors[field]; ok && accessor.set != nil {
+		if err := accessor.set(item, val); err != nil {
+			return errors.Wrapf(err, "failed to set field %s", field)
 		}
+		return nil
+	}
+	if val == "" {
+		delete(item.ExtraFields, field)
+	} else {
+		if item.ExtraFields == nil {
+			item.ExtraFields = make(map[string]string)
+		}
+		item.ExtraFields[field] = val
 	}
 	return nil
 }
@@ -354,57 +263,12 @@ func (item *ItemGeneric) SetFields(fields map[string]string) error {
 
 // Delete removes a field from the item.
 func (item *ItemGeneric) Delete(field string) {
-	switch field {
-	case "key":
-		item.Key = ""
-	case "version":
-		item.Version = 0
-	case "itemType":
-		item.ItemType = ""
-	case "parentItem":
-		item.ParentItem = ""
-	case "dateAdded":
-		item.DateAdded = ""
-	case "dateModified":
-		item.DateModified = ""
-	case "title":
-		item.Title = ""
-	case "abstractNote":
-		item.AbstractNote = ""
-	case "date":
-		item.Date = ""
-	case "url":
-		item.Url = ""
-	case "extra":
-		item.Extra = ""
-	case "shortTitle":
-		item.ShortTitle = ""
-	case "linkMode":
-		item.LinkMode = ""
-	case "note":
-		item.Note = ""
-	case "contentType":
-		item.ContentType = ""
-	case "charset":
-		item.Charset = ""
-	case "filename":
-		item.Filename = ""
-	case "md5":
-		item.MD5 = ""
-	case "mtime":
-		item.MTime = 0
-	case "tags":
-		item.Tags = nil
-	case "creators":
-		item.Creators = nil
-	case "collections":
-		item.Collections = nil
-	case "relations":
-		item.Relations = nil
-	default:
-		if item.ExtraFields != nil {
-			delete(item.ExtraFields, field)
-		}
+	if accessor, ok := genericFieldAccessors[field]; ok {
+		accessor.clear(item)
+		return
+	}
+	if item.ExtraFields != nil {
+		delete(item.ExtraFields, field)
 	}
 }
 
@@ -432,27 +296,12 @@ func (item *ItemGeneric) ValidateWith(val *ItemTypeValidator) error {
 		}
 	}
 
-	checkFields := []struct {
-		name    string
-		present bool
-	}{
-		{"title", item.Title != ""},
-		{"abstractNote", item.AbstractNote != ""},
-		{"date", item.Date != ""},
-		{"url", item.Url != ""},
-		{"extra", item.Extra != ""},
-		{"shortTitle", item.ShortTitle != ""},
-		{"linkMode", item.LinkMode != ""},
-		{"note", item.Note != ""},
-		{"contentType", item.ContentType != ""},
-		{"charset", item.Charset != ""},
-		{"filename", item.Filename != ""},
-		{"md5", item.MD5 != ""},
-		{"mtime", item.MTime != 0},
-	}
-	for _, cf := range checkFields {
-		if cf.present && !val.HasField(item.ItemType, cf.name) {
-			errs = append(errs, fmt.Errorf("field %q is not valid for itemType %q", cf.name, item.ItemType))
+	for name, accessor := range genericFieldAccessors {
+		if !accessor.schemaField {
+			continue
+		}
+		if _, present := accessor.get(item); present && !val.HasField(item.ItemType, name) {
+			errs = append(errs, fmt.Errorf("field %q is not valid for itemType %q", name, item.ItemType))
 		}
 	}
 
