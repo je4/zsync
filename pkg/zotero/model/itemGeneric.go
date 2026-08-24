@@ -93,7 +93,7 @@ func int64Field(ref func(*ItemGeneric) *int64, schemaField bool) genericFieldAcc
 		set: func(item *ItemGeneric, value string) error {
 			parsed, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
-				return errors.Wrap(err, "invalid integer value")
+				return errors.Wrapf(err, "invalid integer value %s", value)
 			}
 			*ref(item) = parsed
 			return nil
