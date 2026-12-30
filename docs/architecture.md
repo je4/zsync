@@ -206,7 +206,7 @@ sequenceDiagram
     C->>Z: POST auth (md5, filename, filesize, mtime)<br/>Header: If-None-Match: *
     alt file already exists on server
         Z-->>C: 200 OK {"exists": 1}
-        Note over C: Upload skipped; MD5 returned
+        Note over C: Upload skipped, MD5 returned
     else upload required
         Z-->>C: 200 OK {url, contentType, prefix, suffix, uploadKey}
         C->>Obj: POST url (prefix + bytes + suffix)<br/>Content-Type: contentType
