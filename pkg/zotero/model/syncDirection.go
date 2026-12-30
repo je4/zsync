@@ -1,7 +1,10 @@
 package model
 
+// SyncDirection configures whether a group synchronizes to Zotero cloud, from
+// Zotero cloud, bidirectionally with a conflict-resolution master, or not at all.
 type SyncDirection int64
 
+// Supported synchronization directions persisted in the PostgreSQL syncdirection enum.
 const (
 	SyncDirection_None       SyncDirection = 0
 	SyncDirection_ToCloud    SyncDirection = 1 // local --> cloud
@@ -11,6 +14,7 @@ const (
 	SyncDirection_BothManual SyncDirection = 5 // local <--> cloud / manual conflict resolution
 )
 
+// SyncDirectionString maps each SyncDirection value to its database string name.
 var SyncDirectionString = map[SyncDirection]string{
 	SyncDirection_None:       "none",
 	SyncDirection_ToCloud:    "tocloud",
@@ -20,6 +24,7 @@ var SyncDirectionString = map[SyncDirection]string{
 	SyncDirection_BothManual: "bothmanual",
 }
 
+// SyncDirectionId maps each database string name to its SyncDirection value.
 var SyncDirectionId = map[string]SyncDirection{
 	"none":       SyncDirection_None,
 	"tocloud":    SyncDirection_ToCloud,

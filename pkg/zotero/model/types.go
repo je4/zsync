@@ -9,6 +9,7 @@ import (
 	"emperror.dev/errors"
 )
 
+// Library identifies the owning Zotero user or group library of an object.
 type Library struct {
 	Type  string `json:"type"`
 	Id    int64  `json:"id"`
@@ -16,12 +17,16 @@ type Library struct {
 	Links any    `json:"links"`
 }
 
+// ItemCollectionCreateResultFailed describes a single failed entry returned by
+// Zotero's batch item or collection write endpoints.
 type ItemCollectionCreateResultFailed struct {
 	Key     string `json:"key"`
 	Code    int64  `json:"code"`
 	Message string `json:"message"`
 }
 
+// ItemCollectionCreateResult represents the batch response body returned when
+// creating or updating items or collections via the Zotero Web API.
 type ItemCollectionCreateResult struct {
 	Success    map[string]string                           `json:"success"`
 	Unchanged  map[string]string                           `json:"unchanged"`
@@ -29,6 +34,8 @@ type ItemCollectionCreateResult struct {
 	Successful map[string]Item                             `json:"successful"`
 }
 
+// CheckSuccess returns the Zotero key for batch index id when it succeeded or
+// remained unchanged, or an error describing the failure.
 func (res *ItemCollectionCreateResult) CheckSuccess(id int64) (string, error) {
 	successlist := res.GetSuccess()
 	success, ok := successlist[id]
@@ -48,6 +55,7 @@ func (res *ItemCollectionCreateResult) CheckSuccess(id int64) (string, error) {
 	return "", errors.New(fmt.Sprintf("invalid id %v", id))
 }
 
+// GetSuccess converts the string-keyed Success map to an int64-indexed map.
 func (res *ItemCollectionCreateResult) GetSuccess() map[int64]string {
 	result := map[int64]string{}
 	for key, val := range res.Success {
@@ -60,6 +68,7 @@ func (res *ItemCollectionCreateResult) GetSuccess() map[int64]string {
 	return result
 }
 
+// GetUnchanged converts the string-keyed Unchanged map to an int64-indexed map.
 func (res *ItemCollectionCreateResult) GetUnchanged() map[int64]string {
 	result := map[int64]string{}
 	for key, val := range res.Unchanged {
@@ -72,6 +81,7 @@ func (res *ItemCollectionCreateResult) GetUnchanged() map[int64]string {
 	return result
 }
 
+// GetFailed converts the string-keyed Failed map to an int64-indexed map.
 func (res *ItemCollectionCreateResult) GetFailed() map[int64]ItemCollectionCreateResultFailed {
 	result := map[int64]ItemCollectionCreateResultFailed{}
 	for key, val := range res.Failed {
@@ -87,6 +97,7 @@ func (res *ItemCollectionCreateResult) GetFailed() map[int64]ItemCollectionCreat
 // RelationList are empty array or string map
 type RelationList map[string]string
 
+// MarshalJSON encodes a nil RelationList as "{}" for Zotero API compatibility.
 func (rl RelationList) MarshalJSON() ([]byte, error) {
 	if rl == nil {
 		return []byte("{}"), nil
@@ -94,6 +105,7 @@ func (rl RelationList) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string(rl))
 }
 
+// UnmarshalJSON decodes either a JSON object or an empty array into RelationList.
 func (rl *RelationList) UnmarshalJSON(data []byte) error {
 	var i any
 	if err := json.Unmarshal(data, &i); err != nil {
@@ -117,6 +129,7 @@ func (rl *RelationList) UnmarshalJSON(data []byte) error {
 // ZoteroStringList - zotero returns single item lists as string
 type ZoteroStringList []string
 
+// UnmarshalJSON accepts either a single JSON string or a JSON array of strings.
 func (irl *ZoteroStringList) UnmarshalJSON(data []byte) error {
 	var i any
 	if err := json.Unmarshal(data, &i); err != nil {
@@ -143,6 +156,7 @@ func (irl *ZoteroStringList) UnmarshalJSON(data []byte) error {
 // ParentCollection - zotero treats empty strings as false in ParentCollection
 type ParentCollection string
 
+// MarshalJSON encodes an empty ParentCollection as JSON false to match Zotero.
 func (pc ParentCollection) MarshalJSON() ([]byte, error) {
 	if pc == "" {
 		return []byte("false"), nil
@@ -150,6 +164,7 @@ func (pc ParentCollection) MarshalJSON() ([]byte, error) {
 	return json.Marshal(string(pc))
 }
 
+// UnmarshalJSON decodes either a JSON boolean (treated as empty) or a parent key string.
 func (pc *ParentCollection) UnmarshalJSON(data []byte) error {
 	var i any
 	if err := json.Unmarshal(data, &i); err != nil {
@@ -166,4 +181,5 @@ func (pc *ParentCollection) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Parent is an alias for ParentCollection.
 type Parent = ParentCollection

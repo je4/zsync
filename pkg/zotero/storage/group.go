@@ -34,6 +34,9 @@ func (s *Storage) groupFromRow(row pgx.Row) (*model.Group, error) {
 	return &group, nil
 }
 
+// GetGroup loads a group and its sync configuration from PostgreSQL. If the
+// group does not yet exist, it creates empty rows in groups and syncgroups with
+// default settings and returns the initialized Group.
 func (s *Storage) GetGroup(ctx context.Context, groupId int64) (*model.Group, error) {
 	group := &model.Group{
 		Id: groupId,
@@ -83,6 +86,8 @@ func (s *Storage) GetGroup(ctx context.Context, groupId int64) (*model.Group, er
 	return group, nil
 }
 
+// GetGroups returns all active groups listed in the syncgroups table.
+// Groups that fail to load individually are logged and skipped.
 func (s *Storage) GetGroups(ctx context.Context) ([]*model.Group, error) {
 	if s.Logger != nil {
 		s.Logger.Debug().Msgf("loading Groups from database")
@@ -120,6 +125,10 @@ func (s *Storage) GetGroups(ctx context.Context) ([]*model.Group, error) {
 	return grps, nil
 }
 
+// CreateEmptyGroup inserts placeholder rows for groupId into groups and
+// syncgroups using the configured default active flag and tolocal direction.
+// If a syncgroups row already exists, its stored active flag and direction are
+// returned instead.
 func (s *Storage) CreateEmptyGroup(ctx context.Context, groupId int64) (bool, model.SyncDirection, error) {
 	active := s.newGroupActive
 	direction := model.SyncDirection_ToLocal
@@ -148,6 +157,8 @@ func (s *Storage) CreateEmptyGroup(ctx context.Context, groupId int64) (bool, mo
 	return active, direction, nil
 }
 
+// ClearGroup resets a group's version cursors and modified timestamp so the
+// next sync performs a full refresh of items and collections.
 func (s *Storage) ClearGroup(ctx context.Context, groupId int64) error {
 	params := pgx.NamedArgs{"id": groupId}
 	_, err := s.db.Exec(ctx, SQLClearGroup, params)
@@ -157,6 +168,7 @@ func (s *Storage) ClearGroup(ctx context.Context, groupId int64) error {
 	return nil
 }
 
+// UpdateGroup persists the group's metadata, deletion flag, and version cursors.
 func (s *Storage) UpdateGroup(ctx context.Context, group *model.Group) error {
 	data, err := json.Marshal(group.Data, jsontext.WithIndent("  "))
 	if err != nil {
@@ -182,6 +194,7 @@ func (s *Storage) UpdateGroup(ctx context.Context, group *model.Group) error {
 	return nil
 }
 
+// UpdateGroupGitlabTimestamp records the last local backup timestamp for the group.
 func (s *Storage) UpdateGroupGitlabTimestamp(ctx context.Context, groupId int64, t time.Time) error {
 	params := pgx.NamedArgs{
 		"gitlab": t.Format("2006-01-02 15:04:05"),

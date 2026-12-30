@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 )
 
+// LocalFs implements FileSystem backed by a directory on the local OS filesystem.
 type LocalFs struct {
 	basepath string
 	logger   *logging.Logger
 }
 
+// FileExists reports whether filename exists and is a regular file (not a directory).
 func FileExists(filename string) bool {
 	info, err := os.Stat(filename)
 	if os.IsNotExist(err) {
@@ -22,6 +24,7 @@ func FileExists(filename string) bool {
 	return !info.IsDir()
 }
 
+// FolderExists reports whether filename exists and is a directory.
 func FolderExists(filename string) bool {
 	info, err := os.Stat(filename)
 	if os.IsNotExist(err) {
@@ -30,6 +33,8 @@ func FolderExists(filename string) bool {
 	return info.IsDir()
 }
 
+// NewLocalFs returns a LocalFs rooted at basepath. It fails if basepath does
+// not already exist as a directory.
 func NewLocalFs(basepath string, logger *logging.Logger) (*LocalFs, error) {
 	if !FolderExists(basepath) {
 		return nil, fmt.Errorf("path %v does not exists", basepath)
@@ -37,28 +42,35 @@ func NewLocalFs(basepath string, logger *logging.Logger) (*LocalFs, error) {
 	return &LocalFs{basepath: basepath, logger: logger}, nil
 }
 
+// Protocol returns "file://".
 func (fs *LocalFs) Protocol() string {
 	return "file://"
 }
 
+// String returns the configured base directory path.
 func (fs *LocalFs) String() string {
 	return fs.basepath
 }
 
+// FileStat returns os.FileInfo for basepath/folder/name.
 func (fs *LocalFs) FileStat(folder, name string, opts FileStatOptions) (os.FileInfo, error) {
 	path := filepath.Join(folder, name)
 	return os.Stat(filepath.Join(fs.basepath, path))
 }
 
+// FileExists reports whether basepath/folder/name exists as a file.
 func (fs *LocalFs) FileExists(folder, name string) (bool, error) {
 	path := filepath.Join(folder, name)
 	return FileExists(filepath.Join(fs.basepath, path)), nil
 }
 
+// FolderExists reports whether basepath/folder exists as a directory.
 func (fs *LocalFs) FolderExists(folder string) (bool, error) {
 	return FolderExists(filepath.Join(fs.basepath, folder)), nil
 }
 
+// FolderCreate creates basepath/folder (and any missing parent directories) if
+// it does not already exist.
 func (fs *LocalFs) FolderCreate(folder string, opts FolderCreateOptions) error {
 	path := filepath.Join(fs.basepath, folder)
 	if FolderExists(path) {
@@ -72,6 +84,7 @@ func (fs *LocalFs) FolderCreate(folder string, opts FolderCreateOptions) error {
 	return nil
 }
 
+// FileGet reads and returns the entire contents of basepath/folder/name.
 func (fs *LocalFs) FileGet(folder, name string, opts FileGetOptions) ([]byte, error) {
 	path := filepath.Join(folder, name)
 	data, err := os.ReadFile(filepath.Join(fs.basepath, path))
@@ -81,6 +94,8 @@ func (fs *LocalFs) FileGet(folder, name string, opts FileGetOptions) ([]byte, er
 	return data, nil
 }
 
+// FilePut writes data to basepath/folder/name, creating the target folder if
+// it does not exist.
 func (fs *LocalFs) FilePut(folder, name string, data []byte, opts FilePutOptions) error {
 	if err := fs.FolderCreate(folder, FolderCreateOptions{}); err != nil {
 		return errors.Wrapf(err, "cannot create folder %v", folder)
@@ -93,6 +108,8 @@ func (fs *LocalFs) FilePut(folder, name string, data []byte, opts FilePutOptions
 	return nil
 }
 
+// FileWrite streams size bytes from r (or until EOF when size is -1) into
+// basepath/folder/name, truncating any existing file.
 func (fs *LocalFs) FileWrite(folder, name string, r io.Reader, size int64, opts FilePutOptions) error {
 	if err := fs.FolderCreate(folder, FolderCreateOptions{}); err != nil {
 		return errors.Wrapf(err, "cannot create folder %v", folder)
@@ -117,6 +134,8 @@ func (fs *LocalFs) FileWrite(folder, name string, r io.Reader, size int64, opts 
 	return nil
 }
 
+// FileRead streams size bytes (or until EOF when size is -1) from
+// basepath/folder/name to w.
 func (fs *LocalFs) FileRead(folder, name string, w io.Writer, size int64, opts FileGetOptions) error {
 	path := filepath.Join(folder, name)
 	file, err := os.OpenFile(filepath.Join(fs.basepath, path), os.O_RDONLY, 0644)
@@ -136,6 +155,8 @@ func (fs *LocalFs) FileRead(folder, name string, w io.Writer, size int64, opts F
 	return nil
 }
 
+// FileOpenRead opens basepath/folder/name read-only and returns the file handle.
+// Callers must close the returned io.ReadCloser.
 func (fs *LocalFs) FileOpenRead(folder, name string, opts FileGetOptions) (io.ReadCloser, error) {
 	path := filepath.Join(folder, name)
 	file, err := os.OpenFile(filepath.Join(fs.basepath, path), os.O_RDONLY, 0644)

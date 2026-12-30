@@ -8,9 +8,14 @@ import (
 	"emperror.dev/errors"
 )
 
+// NewItemGeneric constructs an empty ItemGeneric validated against the default
+// embedded Zotero schema validator.
 func NewItemGeneric(itemType string) (*ItemGeneric, error) {
 	return NewItemGenericWithValidator(itemType, GetItemTypeValidator())
 }
+
+// NewItemGenericWithValidator constructs an empty ItemGeneric validated against
+// the supplied ItemTypeValidator.
 func NewItemGenericWithValidator(itemType string, validator *ItemTypeValidator) (*ItemGeneric, error) {
 	if !validator.HasItemType(itemType) {
 		return nil, errors.Errorf("invalid item type: %s", itemType)
@@ -20,9 +25,15 @@ func NewItemGenericWithValidator(itemType string, validator *ItemTypeValidator) 
 		ExtraFields: make(map[string]string),
 	}, nil
 }
+
+// NewItemGenericWithData constructs an ItemGeneric of itemType and unmarshals
+// JSON data into it using the default embedded schema validator.
 func NewItemGenericWithData(itemType string, data []byte) (*ItemGeneric, error) {
 	return NewItemGenericWithDataValidator(itemType, data, GetItemTypeValidator())
 }
+
+// NewItemGenericWithDataValidator constructs an ItemGeneric of itemType and
+// unmarshals JSON data into it using the supplied ItemTypeValidator.
 func NewItemGenericWithDataValidator(itemType string, data []byte, validator *ItemTypeValidator) (*ItemGeneric, error) {
 	item, err := NewItemGenericWithValidator(itemType, validator)
 	if err != nil {
@@ -135,6 +146,8 @@ var genericFieldAccessors = map[string]genericFieldAccessor{
 	"relations":   clearOnly(func(i *ItemGeneric) { i.Relations = nil }),
 }
 
+// MarshalJSON serializes both strongly typed fields and non-empty dynamic
+// ExtraFields into a flat JSON object matching the Zotero API format.
 func (item ItemGeneric) MarshalJSON() ([]byte, error) {
 	type rawItem ItemGeneric
 
@@ -164,6 +177,8 @@ func (item ItemGeneric) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// UnmarshalJSON populates known typed fields and stores all remaining non-empty
+// JSON keys in ExtraFields.
 func (item *ItemGeneric) UnmarshalJSON(data []byte) error {
 	type rawItem ItemGeneric
 	if err := json.Unmarshal(data, (*rawItem)(item)); err != nil {
@@ -222,6 +237,7 @@ func (item *ItemGeneric) Get(field string) (string, bool) {
 	return val, ok
 }
 
+// GetString returns the value of field as a string, or an empty string if absent.
 func (item *ItemGeneric) GetString(field string) string {
 	val, _ := item.Get(field)
 	return val

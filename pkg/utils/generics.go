@@ -1,3 +1,4 @@
+// Package utils provides generic slice helpers and a comparable Set type.
 package utils
 
 // Chunk splits a slice of any type into chunks of the specified size.

@@ -51,6 +51,8 @@ func (s *Storage) collectionFromRow(groupId int64, row pgx.Row) (*model.Collecti
 	return &coll, nil
 }
 
+// CreateCollection inserts a new local collection marked with sync status "new",
+// generates a Zotero key when empty, and refreshes collection_name_hier.
 func (s *Storage) CreateCollection(ctx context.Context, groupId int64, collectionData *model.CollectionData) (*model.Collection, error) {
 	if collectionData.Key == "" {
 		collectionData.Key = model.CreateKey()
@@ -87,6 +89,7 @@ func (s *Storage) CreateCollection(ctx context.Context, groupId int64, collectio
 	return coll, nil
 }
 
+// RefreshCollectionNameHier refreshes the collection_name_hier materialized view.
 func (s *Storage) RefreshCollectionNameHier(ctx context.Context) error {
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("refreshing materialized view collection_name_hier")
@@ -97,6 +100,8 @@ func (s *Storage) RefreshCollectionNameHier(ctx context.Context) error {
 	return nil
 }
 
+// CreateEmptyCollection inserts an incomplete placeholder row for a collection
+// discovered during two-phase synchronization.
 func (s *Storage) CreateEmptyCollection(ctx context.Context, groupId int64, collectionId string) error {
 	params := pgx.NamedArgs{
 		"key":     collectionId,
@@ -110,6 +115,9 @@ func (s *Storage) CreateEmptyCollection(ctx context.Context, groupId int64, coll
 	return nil
 }
 
+// GetCollectionVersion returns the stored version and sync status for a
+// collection. If no row exists, it inserts an incomplete placeholder and returns
+// (0, SyncStatus_Incomplete, nil).
 func (s *Storage) GetCollectionVersion(ctx context.Context, groupId int64, collectionId string) (int64, model.SyncStatus, error) {
 	params := pgx.NamedArgs{
 		"library": groupId,
@@ -134,6 +142,7 @@ func (s *Storage) GetCollectionVersion(ctx context.Context, groupId int64, colle
 	return version, status, nil
 }
 
+// GetCollectionsByKey fetches all collections matching the provided keys in groupId.
 func (s *Storage) GetCollectionsByKey(ctx context.Context, groupId int64, objectKeys []string) ([]model.Collection, error) {
 	if len(objectKeys) == 0 {
 		return []model.Collection{}, nil
@@ -162,6 +171,8 @@ func (s *Storage) GetCollectionsByKey(ctx context.Context, groupId int64, object
 	return result, nil
 }
 
+// GetCollectionVersions returns a map of collection keys to versions newer than
+// sinceVersion along with the highest observed version.
 func (s *Storage) GetCollectionVersions(ctx context.Context, groupId int64, sinceVersion int64) (map[string]int64, int64, error) {
 	params := pgx.NamedArgs{
 		"library":      groupId,
@@ -189,6 +200,8 @@ func (s *Storage) GetCollectionVersions(ctx context.Context, groupId int64, sinc
 	return objects, lastModifiedVersion, nil
 }
 
+// GetCollectionByKey retrieves a single collection by group ID and key.
+// It returns (nil, nil) when no row exists or the row is incomplete/deleted without data.
 func (s *Storage) GetCollectionByKey(ctx context.Context, groupId int64, key string) (*model.Collection, error) {
 	params := pgx.NamedArgs{
 		"library": groupId,
@@ -202,6 +215,8 @@ func (s *Storage) GetCollectionByKey(ctx context.Context, groupId int64, key str
 	return coll, nil
 }
 
+// GetCollectionByName resolves a collection by name and optional parent key
+// using the collection_name_hier materialized view.
 func (s *Storage) GetCollectionByName(ctx context.Context, groupId int64, name string, parentKey string) (*model.Collection, error) {
 	var sqlstr string
 	params := pgx.NamedArgs{
@@ -222,6 +237,8 @@ func (s *Storage) GetCollectionByName(ctx context.Context, groupId int64, name s
 	return coll, nil
 }
 
+// UpdateCollection persists a collection's version, sync status, JSON data,
+// metadata, and deletion flag.
 func (s *Storage) UpdateCollection(ctx context.Context, groupId int64, collection *model.Collection) error {
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("Updating Collection [#%s]", collection.Key)
@@ -250,6 +267,8 @@ func (s *Storage) UpdateCollection(ctx context.Context, groupId int64, collectio
 	return nil
 }
 
+// DeleteCollection soft-deletes a collection and marks it as modified so the
+// deletion can be synchronized upstream.
 func (s *Storage) DeleteCollection(ctx context.Context, groupId int64, key string) error {
 	params := pgx.NamedArgs{
 		"sync":    model.SyncStatusString[model.SyncStatus_Modified],
@@ -280,6 +299,8 @@ func (s *Storage) DeleteCollections(ctx context.Context, groupId int64, keys []s
 	return tag.RowsAffected(), nil
 }
 
+// IterateCollections invokes f for each non-deleted collection in groupId,
+// optionally restricted to records modified after the given timestamp.
 func (s *Storage) IterateCollections(ctx context.Context, groupId int64, after *time.Time, f func(coll *model.Collection) error) error {
 	var sqlstr0, sqlstr string
 	params := pgx.NamedArgs{
@@ -296,6 +317,8 @@ func (s *Storage) IterateCollections(ctx context.Context, groupId int64, after *
 	return s.iterateCollections(ctx, groupId, sqlstr0, sqlstr, params, f)
 }
 
+// IterateCollectionsAll invokes f for every collection in groupId (including
+// deleted rows), optionally restricted to records modified after the given timestamp.
 func (s *Storage) IterateCollectionsAll(ctx context.Context, groupId int64, after *time.Time, f func(coll *model.Collection) error) error {
 	var sqlstr0, sqlstr string
 	params := pgx.NamedArgs{
@@ -341,6 +364,8 @@ func (s *Storage) iterateCollections(ctx context.Context, groupId int64, countSq
 	return nil
 }
 
+// GetModifiedCollections returns all collections in groupId with sync status
+// "new" or "modified" queued for upload to Zotero.
 func (s *Storage) GetModifiedCollections(ctx context.Context, groupId int64) ([]*model.Collection, error) {
 	params := pgx.NamedArgs{
 		"library":      groupId,
@@ -367,6 +392,8 @@ func (s *Storage) GetModifiedCollections(ctx context.Context, groupId int64) ([]
 	return colls, nil
 }
 
+// UpdateCollectionsGitlabTimestamp advances the backup timestamp for collections
+// in groupId, optionally filtered to rows backed up on or after gitlab.
 func (s *Storage) UpdateCollectionsGitlabTimestamp(ctx context.Context, groupId int64, now time.Time, gitlab *time.Time) error {
 	var sqlstr string
 	params := pgx.NamedArgs{

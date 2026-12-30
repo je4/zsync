@@ -28,6 +28,7 @@ func NewStorage(db *pgxpool.Pool, newGroupActive bool, logger zLogger.ZLogger) *
 	}
 }
 
+// GetDB returns the underlying PostgreSQL connection pool.
 func (s *Storage) GetDB() *pgxpool.Pool {
 	return s.db
 }

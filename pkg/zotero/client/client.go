@@ -90,14 +90,18 @@ func (c *Client) Init(ctx context.Context) (err error) {
 	return
 }
 
+// GetBaseUrl returns the parsed base URL of the Zotero API endpoint.
 func (c *Client) GetBaseUrl() *url.URL {
 	return c.baseUrl
 }
 
+// GetApiKey returns the API key or local authorization token currently configured.
 func (c *Client) GetApiKey() string {
 	return c.apiKey
 }
 
+// SetApiKey updates the API key used on subsequent requests, setting or removing
+// the Authorization and Zotero-API-Key headers on the underlying HTTP client.
 func (c *Client) SetApiKey(apiKey string) {
 	c.apiKey = apiKey
 	if c.client != nil {
@@ -110,6 +114,8 @@ func (c *Client) SetApiKey(apiKey string) {
 	}
 }
 
+// SetServerId stores the Zotero-Server-ID header value and configures it on
+// the underlying HTTP client for subsequent requests.
 func (c *Client) SetServerId(serverId string) {
 	c.ServerId = serverId
 	if c.client != nil && serverId != "" {
@@ -117,18 +123,23 @@ func (c *Client) SetServerId(serverId string) {
 	}
 }
 
+// GetServerId returns the detected or configured Zotero server identifier.
 func (c *Client) GetServerId() string {
 	return c.ServerId
 }
 
+// GetCurrentKey returns the metadata associated with the active API key.
 func (c *Client) GetCurrentKey() *model.ApiKey {
 	return c.CurrentKey
 }
 
+// SetCurrentKey replaces the cached API key metadata.
 func (c *Client) SetCurrentKey(key *model.ApiKey) {
 	c.CurrentKey = key
 }
 
+// GetResty exposes the underlying Resty HTTP client for advanced configuration
+// or custom requests.
 func (c *Client) GetResty() *resty.Client {
 	return c.client
 }

@@ -8,8 +8,11 @@ import (
 	"emperror.dev/errors"
 )
 
+// StringOrBool decodes JSON string values and coerces non-string values (such
+// as false returned by Zotero for empty dates) to an empty string.
 type StringOrBool string
 
+// UnmarshalJSON implements json.Unmarshaler for StringOrBool.
 func (sb *StringOrBool) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
@@ -19,6 +22,7 @@ func (sb *StringOrBool) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// ItemMeta holds server-generated metadata for a Zotero item.
 type ItemMeta struct {
 	CreatedByUser  User         `json:"createdByUser"`
 	CreatorSummary string       `json:"creatorSummary,omitempty"`
@@ -26,13 +30,17 @@ type ItemMeta struct {
 	NumChildren    int64        `json:"numChildren,omitempty"`
 }
 
+// ItemTag represents a single tag attached to an item (type 0 = manual, 1 = automatic).
 type ItemTag struct {
 	Tag  string `json:"tag"`
 	Type int64  `json:"type,omitempty"`
 }
 
+// Relations maps Zotero relation predicates to lists of target URIs. It accepts
+// either a JSON object or an empty JSON array when unmarshaling.
 type Relations map[string]ZoteroStringList
 
+// MarshalJSON encodes a nil Relations map as "{}" for Zotero API compatibility.
 func (rl Relations) MarshalJSON() ([]byte, error) {
 	if rl == nil {
 		return []byte("{}"), nil
@@ -40,6 +48,7 @@ func (rl Relations) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]ZoteroStringList(rl))
 }
 
+// UnmarshalJSON decodes either a JSON object or an empty array into Relations.
 func (rl *Relations) UnmarshalJSON(data []byte) error {
 	var i any
 	if err := json.Unmarshal(data, &i); err != nil {
@@ -68,6 +77,7 @@ func (rl *Relations) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ItemDataPerson represents a single creator entry (author, editor, etc.) on an item.
 type ItemDataPerson struct {
 	CreatorType string `json:"creatorType"`
 	FirstName   string `json:"firstName,omitempty"`
@@ -75,6 +85,7 @@ type ItemDataPerson struct {
 	Name        string `json:"name,omitempty"`
 }
 
+// ItemDataBase contains the metadata fields shared by all Zotero item types.
 type ItemDataBase struct {
 	Key          string           `json:"key,omitempty"`
 	Version      int64            `json:"version,omitzero"`
@@ -88,6 +99,8 @@ type ItemDataBase struct {
 	Creators     []ItemDataPerson `json:"creators,omitempty"`
 }
 
+// Item represents a Zotero library item together with local sync tracking,
+// attachment checksum, legacy ID mapping, and backup timestamp metadata.
 type Item struct {
 	Key     string      `json:"key"`
 	Version int64       `json:"version"`
@@ -103,6 +116,7 @@ type Item struct {
 	Gitlab  *time.Time  `json:"-"`
 }
 
+// ItemGitlab is the JSON backup format written for an item.
 type ItemGitlab struct {
 	LibraryId int64       `json:"libraryid"`
 	Key       string      `json:"id"`

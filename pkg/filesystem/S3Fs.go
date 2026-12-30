@@ -12,11 +12,14 @@ import (
 	"os"
 )
 
+// S3Fs implements FileSystem backed by an S3-compatible object store (such as
+// MinIO). Folders map to S3 buckets and file names map to object keys.
 type S3Fs struct {
 	s3       *minio.Client
 	endpoint string
 }
 
+// NewS3Fs connects to an S3-compatible endpoint using static v4 credentials.
 func NewS3Fs(Endpoint string,
 	AccessKeyId string,
 	SecretAccessKey string,
@@ -32,14 +35,18 @@ func NewS3Fs(Endpoint string,
 	return &S3Fs{s3: s3, endpoint: Endpoint}, nil
 }
 
+// Protocol returns "s3://<endpoint>".
 func (fs *S3Fs) Protocol() string {
 	return fmt.Sprintf("s3://%s", fs.endpoint)
 }
 
+// String returns the S3 endpoint URL string.
 func (fs *S3Fs) String() string {
 	return fs.s3.EndpointURL().String()
 }
 
+// FileStat returns object metadata wrapped as an S3FileInfo. If the object does
+// not exist (HTTP 404), it returns a *NotFoundError.
 func (fs *S3Fs) FileStat(folder, name string, opts FileStatOptions) (os.FileInfo, error) {
 	sinfo, err := fs.s3.StatObject(context.Background(), folder, name, minio.StatObjectOptions{})
 	if err != nil {
@@ -55,6 +62,7 @@ func (fs *S3Fs) FileStat(folder, name string, opts FileStatOptions) (os.FileInfo
 	return NewS3FileInfo(folder, name, sinfo), nil
 }
 
+// FileExists reports whether the object name exists inside bucket folder.
 func (fs *S3Fs) FileExists(folder, name string) (bool, error) {
 	_, err := fs.FileStat(folder, name, FileStatOptions{})
 	if err != nil {
@@ -67,6 +75,7 @@ func (fs *S3Fs) FileExists(folder, name string) (bool, error) {
 	return true, nil
 }
 
+// FolderExists reports whether the S3 bucket named folder exists.
 func (fs *S3Fs) FolderExists(folder string) (bool, error) {
 	found, err := fs.s3.BucketExists(context.Background(), folder)
 	if err != nil {
@@ -75,6 +84,7 @@ func (fs *S3Fs) FolderExists(folder string) (bool, error) {
 	return found, nil
 }
 
+// FolderCreate creates a new S3 bucket named folder with the provided options.
 func (fs *S3Fs) FolderCreate(folder string, opts FolderCreateOptions) error {
 	if err := fs.s3.MakeBucket(context.Background(), folder, minio.MakeBucketOptions{ObjectLocking: opts.ObjectLocking}); err != nil {
 		return errors.Wrapf(err, "cannot create bucket %s", folder)
@@ -82,6 +92,8 @@ func (fs *S3Fs) FolderCreate(folder string, opts FolderCreateOptions) error {
 	return nil
 }
 
+// FileGet downloads and returns the full contents of the object folder/name.
+// It returns a *NotFoundError if the object does not exist (HTTP 404).
 func (fs *S3Fs) FileGet(folder, name string, opts FileGetOptions) ([]byte, error) {
 	object, err := fs.s3.GetObject(context.Background(), folder, name, minio.GetObjectOptions{VersionID: opts.VersionID})
 	if err != nil {
@@ -102,6 +114,7 @@ func (fs *S3Fs) FileGet(folder, name string, opts FileGetOptions) ([]byte, error
 	return b.Bytes(), nil
 }
 
+// FilePut uploads data as object name inside bucket folder.
 func (fs *S3Fs) FilePut(folder, name string, data []byte, opts FilePutOptions) error {
 	if _, err := fs.s3.PutObject(
 		context.Background(),
@@ -116,6 +129,7 @@ func (fs *S3Fs) FilePut(folder, name string, data []byte, opts FilePutOptions) e
 	return nil
 }
 
+// FileWrite streams size bytes from r into object name inside bucket folder.
 func (fs *S3Fs) FileWrite(folder, name string, r io.Reader, size int64, opts FilePutOptions) error {
 	if _, err := fs.s3.PutObject(
 		context.Background(),
@@ -130,6 +144,8 @@ func (fs *S3Fs) FileWrite(folder, name string, r io.Reader, size int64, opts Fil
 	return nil
 }
 
+// FileRead streams size bytes (or until EOF when size is -1) from object
+// folder/name to w.
 func (fs *S3Fs) FileRead(folder, name string, w io.Writer, size int64, opts FileGetOptions) error {
 	object, err := fs.s3.GetObject(
 		context.Background(),
@@ -155,6 +171,8 @@ func (fs *S3Fs) FileRead(folder, name string, w io.Writer, size int64, opts File
 	return nil
 }
 
+// FileOpenRead opens object folder/name for streaming reads. The caller must
+// close the returned io.ReadCloser.
 func (fs *S3Fs) FileOpenRead(folder, name string, opts FileGetOptions) (io.ReadCloser, error) {
 	object, err := fs.s3.GetObject(
 		context.Background(),

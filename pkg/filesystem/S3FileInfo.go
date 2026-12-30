@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// NewS3FileInfo wraps a MinIO ObjectInfo value as an os.FileInfo implementation.
 func NewS3FileInfo(bucket, name string, info minio.ObjectInfo) *S3FileInfo {
 	return &S3FileInfo{
 		bucket: bucket,
@@ -15,32 +16,38 @@ func NewS3FileInfo(bucket, name string, info minio.ObjectInfo) *S3FileInfo {
 	}
 }
 
-// A FileInfo describes a file and is returned by Stat and Lstat.
+// S3FileInfo adapts MinIO object metadata to the os.FileInfo interface.
 type S3FileInfo struct {
 	bucket, name string
 	info         minio.ObjectInfo
 }
 
-func (sfi *S3FileInfo) Name() string { // base name of the file
+// Name returns the object path formatted as "<bucket>/<name>".
+func (sfi *S3FileInfo) Name() string {
 	return fmt.Sprintf("%v/%v", sfi.bucket, sfi.name)
 }
 
-func (sfi *S3FileInfo) Size() int64 { // length in bytes for regular files; system-dependent for others
+// Size returns the object length in bytes.
+func (sfi *S3FileInfo) Size() int64 {
 	return sfi.info.Size
 }
 
-func (sfi *S3FileInfo) Mode() os.FileMode { // file mode bits
+// Mode returns placeholder file mode bits for the S3 object.
+func (sfi *S3FileInfo) Mode() os.FileMode {
 	return 0x700 // todo: return something better
 }
 
-func (sfi *S3FileInfo) ModTime() time.Time { // modification time
+// ModTime returns the object's last modification timestamp.
+func (sfi *S3FileInfo) ModTime() time.Time {
 	return sfi.info.LastModified
 }
 
-func (sfi *S3FileInfo) IsDir() bool { // abbreviation for Mode().IsDir()
+// IsDir always returns false because S3 objects are flat keys.
+func (sfi *S3FileInfo) IsDir() bool {
 	return false
 }
 
-func (sfi *S3FileInfo) Sys() any { // underlying data source (can return nil)
+// Sys always returns nil.
+func (sfi *S3FileInfo) Sys() any {
 	return nil
 }

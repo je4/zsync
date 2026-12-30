@@ -11,6 +11,9 @@ import (
 	"gopkg.in/resty.v1"
 )
 
+// GetUserGroupVersions returns a map of group IDs to their latest library
+// versions for the given API key (falling back to the client's current key or
+// user ID 0 for local API access).
 func (c *Client) GetUserGroupVersions(ctx context.Context, key *model.ApiKey) (map[int64]int64, error) {
 	var endpoint string
 	if key != nil && key.UserId != 0 {
@@ -51,6 +54,8 @@ func (c *Client) GetUserGroupVersions(ctx context.Context, key *model.ApiKey) (m
 	return res, nil
 }
 
+// GetGroup retrieves metadata for a single Zotero group and initializes its
+// description metadata map. It returns (nil, nil) on HTTP 404.
 func (c *Client) GetGroup(ctx context.Context, groupId int64) (*model.Group, error) {
 	endpoint := fmt.Sprintf("/groups/%v", groupId)
 	if c.Logger != nil {
@@ -87,6 +92,8 @@ func (c *Client) GetGroup(ctx context.Context, groupId int64) (*model.Group, err
 	return group, nil
 }
 
+// GetGroups retrieves all groups accessible to the client's current user and
+// initializes each group's description metadata map.
 func (c *Client) GetGroups(ctx context.Context) ([]*model.Group, error) {
 	var endpoint string
 	if c.CurrentKey != nil && c.CurrentKey.UserId != 0 {

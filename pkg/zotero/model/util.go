@@ -6,10 +6,13 @@ import (
 	"strings"
 )
 
+// CreateKey generates an 8-character Zotero-style object key excluding ambiguous
+// characters.
 func CreateKey() string {
 	return randomString(8, "key", true)
 }
 
+// AppendIfMissing appends s to slice only if it is not already present.
 func AppendIfMissing(slice []string, s string) []string {
 	if slices.Contains(slice, s) {
 		return slice

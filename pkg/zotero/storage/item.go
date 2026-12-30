@@ -66,6 +66,9 @@ func (s *Storage) itemFromRow(groupId int64, row pgx.Row) (*model.Item, error) {
 	return item, nil
 }
 
+// CreateItem inserts a new local item marked with sync status "new" and generates
+// a Zotero key when empty. If an item with the same oldId already exists, it
+// updates that record and marks it "modified".
 func (s *Storage) CreateItem(ctx context.Context, groupId int64, itemData *model.ItemGeneric, itemMeta *model.ItemMeta, oldId string) (*model.Item, error) {
 	if itemData.Key == "" {
 		itemData.Key = model.CreateKey()
@@ -125,6 +128,8 @@ func (s *Storage) CreateItem(ctx context.Context, groupId int64, itemData *model
 	return item, nil
 }
 
+// CreateEmptyItem inserts an incomplete placeholder row for an item discovered
+// during two-phase synchronization.
 func (s *Storage) CreateEmptyItem(ctx context.Context, groupId int64, itemId string, oldId string) error {
 	oid := sql.NullString{
 		String: oldId,
@@ -146,6 +151,9 @@ func (s *Storage) CreateEmptyItem(ctx context.Context, groupId int64, itemId str
 	return nil
 }
 
+// GetItemVersion returns the stored version and sync status for an item.
+// If no row exists, it inserts an incomplete placeholder and returns
+// (0, SyncStatus_Incomplete, nil).
 func (s *Storage) GetItemVersion(ctx context.Context, groupId int64, itemId string, oldId string) (int64, model.SyncStatus, error) {
 	params := pgx.NamedArgs{
 		"library": groupId,
@@ -170,6 +178,8 @@ func (s *Storage) GetItemVersion(ctx context.Context, groupId int64, itemId stri
 	return version, sync, nil
 }
 
+// GetItemsByKey fetches all items matching the provided keys in groupId,
+// skipping incomplete/empty rows.
 func (s *Storage) GetItemsByKey(ctx context.Context, groupId int64, objectKeys []string) ([]model.Item, error) {
 	if len(objectKeys) == 0 {
 		return []model.Item{}, nil
@@ -206,6 +216,8 @@ func (s *Storage) GetItemsByKey(ctx context.Context, groupId int64, objectKeys [
 	return result, nil
 }
 
+// GetItemVersions returns a map of item keys to versions newer than
+// sinceVersion filtered by trashed state, plus the highest observed version.
 func (s *Storage) GetItemVersions(ctx context.Context, groupId int64, sinceVersion int64, trashed bool) (map[string]int64, int64, error) {
 	params := pgx.NamedArgs{
 		"library":      groupId,
@@ -234,6 +246,7 @@ func (s *Storage) GetItemVersions(ctx context.Context, groupId int64, sinceVersi
 	return objects, lastModifiedVersion, nil
 }
 
+// GetItemByKey retrieves a single item by group ID and Zotero key.
 func (s *Storage) GetItemByKey(ctx context.Context, groupId int64, key string) (*model.Item, error) {
 	params := pgx.NamedArgs{
 		"library": groupId,
@@ -247,6 +260,7 @@ func (s *Storage) GetItemByKey(ctx context.Context, groupId int64, key string) (
 	return item, nil
 }
 
+// GetItemByOldid retrieves a single item by group ID and external legacy ID (oldId).
 func (s *Storage) GetItemByOldid(ctx context.Context, groupId int64, oldid string) (*model.Item, error) {
 	params := pgx.NamedArgs{
 		"library": groupId,
@@ -260,6 +274,9 @@ func (s *Storage) GetItemByOldid(ctx context.Context, groupId int64, oldid strin
 	return item, nil
 }
 
+// UpdateItem persists an item's JSON data, metadata, trashed/deleted flags,
+// sync status, and MD5 checksum. When item.Version is 0, the existing stored
+// version column is preserved.
 func (s *Storage) UpdateItem(ctx context.Context, groupId int64, item *model.Item) error {
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("updating item [#%s]", item.Key)
@@ -308,6 +325,7 @@ func (s *Storage) UpdateItem(ctx context.Context, groupId int64, item *model.Ite
 	return nil
 }
 
+// DeleteItem soft-deletes a single item and marks it as modified for upstream sync.
 func (s *Storage) DeleteItem(ctx context.Context, groupId int64, key string) error {
 	params := pgx.NamedArgs{
 		"sync":    model.SyncStatusString[model.SyncStatus_Modified],
@@ -338,6 +356,8 @@ func (s *Storage) DeleteItems(ctx context.Context, groupId int64, keys []string)
 	return tag.RowsAffected(), nil
 }
 
+// GetChildren returns all non-trashed, non-deleted child items (e.g., notes or
+// attachments) belonging to parent key using the item_type_hier table/view.
 func (s *Storage) GetChildren(ctx context.Context, groupId int64, key string) ([]model.Item, error) {
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("get children of item [#%s]", key)
@@ -369,6 +389,8 @@ func (s *Storage) GetChildren(ctx context.Context, groupId int64, key string) ([
 	return items, nil
 }
 
+// DeleteItemRecursive soft-deletes all descendant items of key before
+// soft-deleting key itself.
 func (s *Storage) DeleteItemRecursive(ctx context.Context, groupId int64, key string) error {
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("recursively deleting item [#%s]", key)
@@ -385,6 +407,8 @@ func (s *Storage) DeleteItemRecursive(ctx context.Context, groupId int64, key st
 	return s.DeleteItem(ctx, groupId, key)
 }
 
+// IterateItems invokes f for each non-deleted item in groupId, optionally
+// filtered to records modified after the given timestamp.
 func (s *Storage) IterateItems(ctx context.Context, groupId int64, after *time.Time, f func(item *model.Item) error) error {
 	var sqlstr0, sqlstr string
 	params := pgx.NamedArgs{
@@ -401,6 +425,8 @@ func (s *Storage) IterateItems(ctx context.Context, groupId int64, after *time.T
 	return s.iterateItems(ctx, groupId, sqlstr0, sqlstr, params, f)
 }
 
+// IterateItemsAll invokes f for every item in groupId (including deleted rows),
+// optionally filtered to records modified after the given timestamp.
 func (s *Storage) IterateItemsAll(ctx context.Context, groupId int64, after *time.Time, f func(item *model.Item) error) error {
 	var sqlstr0, sqlstr string
 	params := pgx.NamedArgs{
@@ -446,6 +472,8 @@ func (s *Storage) iterateItems(ctx context.Context, groupId int64, countSql, sql
 	return nil
 }
 
+// GetModifiedItems returns all items in groupId with sync status "new" or
+// "modified" queued for upload to Zotero.
 func (s *Storage) GetModifiedItems(ctx context.Context, groupId int64) ([]*model.Item, error) {
 	params := pgx.NamedArgs{
 		"library":      groupId,
@@ -472,6 +500,7 @@ func (s *Storage) GetModifiedItems(ctx context.Context, groupId int64) ([]*model
 	return items, nil
 }
 
+// RefreshItemTypeHier invokes the PostgreSQL refresh_item_type_hier() function.
 func (s *Storage) RefreshItemTypeHier(ctx context.Context) error {
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("refreshing materialized view item_type_hier")
@@ -482,6 +511,8 @@ func (s *Storage) RefreshItemTypeHier(ctx context.Context) error {
 	return nil
 }
 
+// UpdateItemsGitlabTimestamp advances the backup timestamp for items in groupId,
+// optionally filtered to rows backed up on or after gitlab.
 func (s *Storage) UpdateItemsGitlabTimestamp(ctx context.Context, groupId int64, now time.Time, gitlab *time.Time) error {
 	var sqlstr string
 	params := pgx.NamedArgs{

@@ -39,6 +39,9 @@ type itemType struct {
 	baseToField map[string]string
 }
 
+// ItemTypeValidator provides schema-backed validation and lookup for Zotero
+// item types, allowed fields, creator roles, base-field aliases, and en-US
+// display labels loaded from zotero_schema.json.
 type ItemTypeValidator struct {
 	itemTypeNames map[string]string
 	fieldNames    map[string]string

@@ -12,6 +12,9 @@ import (
 	"gopkg.in/resty.v1"
 )
 
+// GetCollectionVersions fetches a map of collection keys to versions modified
+// after sinceVersion for the given group, along with the library's
+// Last-Modified-Version header.
 func (c *Client) GetCollectionVersions(ctx context.Context, groupId int64, sinceVersion int64) (map[string]int64, int64, error) {
 	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
 	return fetchPaginatedMap[string, int64](ctx, c, endpoint, 500, func(req *resty.Request) {
@@ -20,6 +23,9 @@ func (c *Client) GetCollectionVersions(ctx context.Context, groupId int64, since
 	})
 }
 
+// GetCollectionsByKey fetches up to 50 collections by key from the specified
+// group, validating that each returned object belongs to that group. It returns
+// the collections and the Last-Modified-Version header.
 func (c *Client) GetCollectionsByKey(ctx context.Context, groupId int64, objectKeys []string) ([]model.Collection, int64, error) {
 	if len(objectKeys) == 0 {
 		return []model.Collection{}, 0, errors.New("no objectKeys")
@@ -74,6 +80,8 @@ func (c *Client) GetCollectionsByKey(ctx context.Context, groupId int64, objectK
 	return result, lastModifiedVersion, nil
 }
 
+// GetCollectionByKey retrieves a single collection by key. It returns (nil, nil)
+// when the server responds with HTTP 404.
 func (c *Client) GetCollectionByKey(ctx context.Context, groupId int64, key string) (*model.Collection, error) {
 	endpoint := fmt.Sprintf("/groups/%v/collections/%v", groupId, key)
 	if c.Logger != nil {
@@ -106,6 +114,8 @@ func (c *Client) GetCollectionByKey(ctx context.Context, groupId int64, key stri
 	return coll, nil
 }
 
+// GetCollectionsQuery queries group collections with arbitrary Zotero API query
+// parameters and returns both the decoded slice and the raw Resty response.
 func (c *Client) GetCollectionsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Collection, *resty.Response, error) {
 	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
 	if c.Logger != nil {
@@ -136,6 +146,8 @@ func (c *Client) GetCollectionsQuery(ctx context.Context, groupId int64, queryPa
 	return collections, resp, nil
 }
 
+// CreateCollections creates one or more collections in the group via POST
+// /groups/<groupId>/collections and returns Zotero's batch result map.
 func (c *Client) CreateCollections(ctx context.Context, groupId int64, collections []model.CollectionData) (*model.ItemCollectionCreateResult, error) {
 	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
 	if c.Logger != nil {
@@ -170,6 +182,10 @@ func (c *Client) CreateCollections(ctx context.Context, groupId int64, collectio
 	return result, nil
 }
 
+// UpdateCollection creates or updates a single collection using the
+// If-Unmodified-Since-Version precondition header when lastModifiedVersion is
+// positive. On HTTP 412 it refreshes the version from the response and retries.
+// It returns the resulting Zotero collection key.
 func (c *Client) UpdateCollection(ctx context.Context, groupId int64, collection *model.CollectionData, lastModifiedVersion *int64) (string, error) {
 	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
 	if c.Logger != nil {
@@ -227,6 +243,8 @@ func (c *Client) UpdateCollection(ctx context.Context, groupId int64, collection
 	return successKey, nil
 }
 
+// DeleteCollection deletes a collection from the group using
+// If-Unmodified-Since-Version when lastModifiedVersion is positive.
 func (c *Client) DeleteCollection(ctx context.Context, groupId int64, collectionKey string, lastModifiedVersion int64) error {
 	endpoint := fmt.Sprintf("/groups/%v/collections/%v", groupId, collectionKey)
 	if c.Logger != nil {

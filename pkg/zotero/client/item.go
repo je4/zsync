@@ -14,6 +14,8 @@ import (
 	"gopkg.in/resty.v1"
 )
 
+// GetItemVersions fetches a map of item keys to versions modified after
+// sinceVersion. When trashed is true it queries /items/trash instead of /items.
 func (c *Client) GetItemVersions(ctx context.Context, groupId int64, sinceVersion int64, trashed bool) (map[string]int64, int64, error) {
 	var endpoint string
 	if trashed {
@@ -28,6 +30,8 @@ func (c *Client) GetItemVersions(ctx context.Context, groupId int64, sinceVersio
 	})
 }
 
+// GetItemsByKey fetches up to 50 items by key from the group, including trashed
+// items, and normalizes nil Collections slices to empty slices.
 func (c *Client) GetItemsByKey(ctx context.Context, groupId int64, objectKeys []string) ([]model.Item, error) {
 	if len(objectKeys) == 0 {
 		return []model.Item{}, nil
@@ -69,6 +73,8 @@ func (c *Client) GetItemsByKey(ctx context.Context, groupId int64, objectKeys []
 	return normalizeItems(items), nil
 }
 
+// GetItemsTrashByKey fetches up to 50 trashed items by key from the group.
+// A 404 response is treated as an empty result.
 func (c *Client) GetItemsTrashByKey(ctx context.Context, groupId int64, objectKeys []string) ([]model.Item, error) {
 	if len(objectKeys) == 0 {
 		return []model.Item{}, nil
@@ -115,6 +121,8 @@ func (c *Client) GetItemsTrashByKey(ctx context.Context, groupId int64, objectKe
 	return normalizeItems(items), nil
 }
 
+// GetItemByKey retrieves a single item by key. It returns (nil, nil) when the
+// server responds with HTTP 404.
 func (c *Client) GetItemByKey(ctx context.Context, groupId int64, key string) (*model.Item, error) {
 	endpoint := fmt.Sprintf("/groups/%v/items/%v", groupId, key)
 	if c.Logger != nil {
@@ -150,6 +158,8 @@ func (c *Client) GetItemByKey(ctx context.Context, groupId int64, key string) (*
 	return item, nil
 }
 
+// GetItemsQuery queries group items with arbitrary Zotero API query parameters
+// and returns the normalized items together with the raw Resty response.
 func (c *Client) GetItemsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Item, *resty.Response, error) {
 	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
 	if c.Logger != nil {
@@ -191,6 +201,9 @@ func normalizeItems(items []model.Item) []model.Item {
 	return items
 }
 
+// CreateItems creates a batch of items using If-Unmodified-Since-Version when
+// lastModifiedVersion is positive. On HTTP 412 it updates lastModifiedVersion
+// from the response header and retries.
 func (c *Client) CreateItems(ctx context.Context, groupId int64, items []model.ItemGeneric, lastModifiedVersion *int64) (*model.ItemCollectionCreateResult, error) {
 	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
 	if c.Logger != nil {
@@ -238,6 +251,9 @@ func (c *Client) CreateItems(ctx context.Context, groupId int64, items []model.I
 	return result, nil
 }
 
+// UpdateItem creates or updates a single item using If-Unmodified-Since-Version
+// when lastModifiedVersion is positive. On HTTP 412 it refreshes the version
+// and retries. It returns the resulting Zotero item key.
 func (c *Client) UpdateItem(ctx context.Context, groupId int64, item *model.ItemGeneric, lastModifiedVersion *int64) (string, error) {
 	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
 	if c.Logger != nil {
@@ -295,6 +311,8 @@ func (c *Client) UpdateItem(ctx context.Context, groupId int64, item *model.Item
 	return successKey, nil
 }
 
+// DeleteItem deletes a single item from the group using
+// If-Unmodified-Since-Version when lastModifiedVersion is positive.
 func (c *Client) DeleteItem(ctx context.Context, groupId int64, itemKey string, lastModifiedVersion int64) error {
 	endpoint := fmt.Sprintf("/groups/%v/items/%v", groupId, itemKey)
 	if c.Logger != nil {
@@ -333,6 +351,8 @@ func (c *Client) DeleteItem(ctx context.Context, groupId int64, itemKey string, 
 	}
 }
 
+// DownloadAttachment downloads the binary file for an attachment item and
+// returns its bytes, MIME content type, and MD5 checksum (from ETag or computed).
 func (c *Client) DownloadAttachment(ctx context.Context, groupId int64, itemKey string) ([]byte, string, string, error) {
 	endpoint := fmt.Sprintf("/groups/%v/items/%s/file", groupId, itemKey)
 	if c.Logger != nil {
@@ -367,6 +387,12 @@ func (c *Client) DownloadAttachment(ctx context.Context, groupId int64, itemKey 
 	return body, contentType, md5str, nil
 }
 
+// UploadAttachment executes Zotero's three-stage file upload protocol:
+//  1. Request upload authorization (returns "exists" if the file is already stored).
+//  2. POST the file payload (with optional prefix/suffix) to the returned storage URL.
+//  3. Register the completed upload key with Zotero.
+//
+// It returns the MD5 hash of the uploaded payload.
 func (c *Client) UploadAttachment(ctx context.Context, groupId int64, itemKey string, data []byte, filename string, contentType string, mtime int64, md5Hash string) (string, error) {
 	if md5Hash == "" {
 		md5sink := md5.New()

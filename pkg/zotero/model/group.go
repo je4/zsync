@@ -2,12 +2,14 @@ package model
 
 import "time"
 
+// GroupMeta holds creation, modification, and item count metadata for a group.
 type GroupMeta struct {
 	Created      time.Time `json:"created"`
 	LastModified time.Time `json:"lastModified"`
 	NumItems     int64     `json:"numItems"`
 }
 
+// GroupData holds the descriptive and permission fields of a Zotero group.
 type GroupData struct {
 	Id             int64   `json:"id"`
 	Version        int64   `json:"version"`
@@ -44,6 +46,7 @@ type Group struct {
 	MetaMap           map[string][]string `json:"-"`
 }
 
+// GroupGitlab is the JSON backup format written for a group's metadata and cursors.
 type GroupGitlab struct {
 	Id                int64     `json:"id"`
 	Data              GroupData `json:"data"`

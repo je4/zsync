@@ -1,3 +1,5 @@
+// Package info exposes Go build metadata and constructs the HTTP User-Agent
+// string used by zsync clients and tools.
 package info
 
 import (
@@ -7,14 +9,29 @@ import (
 	"time"
 )
 
-var VCSRevision string
-var VCSTime time.Time
-var MainVersion string
-var GoVersion string
-var BuildInfo string
-var Version string
-var UserAgent string
+// Build metadata populated automatically during package initialization from
+// runtime/debug.ReadBuildInfo.
+var (
+	// VCSRevision is the version control commit hash recorded in build settings.
+	VCSRevision string
+	// VCSTime is the commit timestamp parsed from the vcs.time build setting.
+	VCSTime time.Time
+	// MainVersion is the main module version reported by the Go toolchain.
+	MainVersion string
+	// GoVersion is the Go compiler version used to build the binary.
+	GoVersion string
+	// BuildInfo is the full formatted build information string.
+	BuildInfo string
+	// Version combines MainVersion, VCSRevision, VCSTime, and GoVersion into a
+	// single human-readable summary string.
+	Version string
+	// UserAgent is the cached HTTP User-Agent header value built by GetUserAgent.
+	UserAgent string
+)
 
+// GetUserAgent builds the HTTP User-Agent string from the populated module
+// version, VCS revision/timestamp, and Go version. It returns "zsync" if no
+// build metadata fields are available.
 func GetUserAgent() string {
 	var parts []string
 	if MainVersion != "" && MainVersion != "(devel)" {

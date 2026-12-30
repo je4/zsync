@@ -9,6 +9,8 @@ import (
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 )
 
+// CreateTag inserts a tag for groupId. Duplicate tags violating pk_tags are
+// ignored without returning an error.
 func (s *Storage) CreateTag(ctx context.Context, groupId int64, tag model.Tag) error {
 	if s.Logger != nil {
 		s.Logger.Debug().Msgf("Creating Tag %s", tag.Tag)
@@ -32,6 +34,7 @@ func (s *Storage) CreateTag(ctx context.Context, groupId int64, tag model.Tag) e
 	return nil
 }
 
+// DeleteTag permanently deletes a single tag from groupId.
 func (s *Storage) DeleteTag(ctx context.Context, groupId int64, tag string) error {
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("deleting Tag %s", tag)
