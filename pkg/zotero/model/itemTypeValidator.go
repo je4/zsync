@@ -32,20 +32,45 @@ func GetItemTypeValidator() *ItemTypeValidator {
 type fieldList []string
 
 type itemType struct {
-	itemTypes   fieldList
-	typeFields  fieldList
-	creatorType fieldList
-	baseFields  map[string]string
-	baseToField map[string]string
+	itemTypes       fieldList
+	typeFields      fieldList
+	creatorType     fieldList
+	primaryCreators map[string]bool
+	baseFields      map[string]string
+	baseToField     map[string]string
+}
+
+// SchemaField describes a single allowed field for a Zotero item type.
+type SchemaField struct {
+	Field     string `json:"field"`
+	Label     string `json:"label,omitempty"`
+	BaseField string `json:"baseField,omitempty"`
+}
+
+// SchemaCreatorType describes a single allowed creator role for a Zotero item type.
+type SchemaCreatorType struct {
+	CreatorType string `json:"creatorType"`
+	Label       string `json:"label,omitempty"`
+	Primary     bool   `json:"primary,omitempty"`
+}
+
+// ItemTypeSchema describes the full schema definition for a single Zotero item type.
+type ItemTypeSchema struct {
+	ItemType     string              `json:"itemType"`
+	Label        string              `json:"label,omitempty"`
+	Fields       []SchemaField       `json:"fields"`
+	CreatorTypes []SchemaCreatorType `json:"creatorTypes"`
 }
 
 // ItemTypeValidator provides schema-backed validation and lookup for Zotero
 // item types, allowed fields, creator roles, base-field aliases, and en-US
 // display labels loaded from zotero_schema.json.
 type ItemTypeValidator struct {
-	itemTypeNames map[string]string
-	fieldNames    map[string]string
-	itemType      map[string]itemType
+	schemaVersion    int
+	itemTypeNames    map[string]string
+	fieldNames       map[string]string
+	creatorTypeNames map[string]string
+	itemType         map[string]itemType
 }
 
 type rawItemTypeSchema struct {
@@ -56,14 +81,17 @@ type rawItemTypeSchema struct {
 	} `json:"fields"`
 	CreatorTypes []struct {
 		CreatorType string `json:"creatorType"`
+		Primary     bool   `json:"primary,omitempty"`
 	} `json:"creatorTypes"`
 }
 
 type rawSchema struct {
+	Version   int                 `json:"version,omitempty"`
 	ItemTypes []rawItemTypeSchema `json:"itemTypes"`
 	Locales   map[string]struct {
-		Fields    map[string]string `json:"fields"`
-		ItemTypes map[string]string `json:"itemTypes"`
+		Fields       map[string]string `json:"fields"`
+		ItemTypes    map[string]string `json:"itemTypes"`
+		CreatorTypes map[string]string `json:"creatorTypes"`
 	} `json:"locales"`
 }
 
@@ -76,6 +104,8 @@ func (it *ItemTypeValidator) loadSchema(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("failed to parse schema json: %w", err)
 	}
+
+	it.schemaVersion = raw.Version
 
 	allItemTypes := make(fieldList, 0, len(raw.ItemTypes))
 	for _, rawType := range raw.ItemTypes {
@@ -110,28 +140,37 @@ func (it *ItemTypeValidator) loadSchema(data []byte) error {
 		slices.Sort(fields)
 
 		creators := make(fieldList, 0, len(rawType.CreatorTypes))
+		primaryCreators := make(map[string]bool)
 		for _, ct := range rawType.CreatorTypes {
 			creators = append(creators, ct.CreatorType)
+			if ct.Primary {
+				primaryCreators[ct.CreatorType] = true
+			}
 		}
 		slices.Sort(creators)
 
 		it.itemType[rawType.ItemType] = itemType{
-			itemTypes:   allItemTypes,
-			typeFields:  fields,
-			creatorType: creators,
-			baseFields:  baseFields,
-			baseToField: baseToField,
+			itemTypes:       allItemTypes,
+			typeFields:      fields,
+			creatorType:     creators,
+			primaryCreators: primaryCreators,
+			baseFields:      baseFields,
+			baseToField:     baseToField,
 		}
 	}
 
 	it.fieldNames = make(map[string]string)
 	it.itemTypeNames = make(map[string]string)
+	it.creatorTypeNames = make(map[string]string)
 	if enUS, ok := raw.Locales["en-US"]; ok {
 		if enUS.Fields != nil {
 			maps.Copy(it.fieldNames, enUS.Fields)
 		}
 		if enUS.ItemTypes != nil {
 			maps.Copy(it.itemTypeNames, enUS.ItemTypes)
+		}
+		if enUS.CreatorTypes != nil {
+			maps.Copy(it.creatorTypeNames, enUS.CreatorTypes)
 		}
 	}
 
@@ -265,4 +304,77 @@ func (it *ItemTypeValidator) GetItemTypeName(itemTypeName string) (string, bool)
 	}
 	name, ok := it.itemTypeNames[itemTypeName]
 	return name, ok
+}
+
+// GetCreatorTypeName returns the en-US localized label for creatorType.
+func (it *ItemTypeValidator) GetCreatorTypeName(creatorType string) (string, bool) {
+	if it == nil || it.creatorTypeNames == nil {
+		return "", false
+	}
+	name, ok := it.creatorTypeNames[creatorType]
+	return name, ok
+}
+
+// GetSchemaVersion returns the version number declared in the loaded Zotero schema.
+func (it *ItemTypeValidator) GetSchemaVersion() int {
+	if it == nil {
+		return 0
+	}
+	return it.schemaVersion
+}
+
+// GetFields returns a sorted slice of all allowed field names for itemTypeName.
+func (it *ItemTypeValidator) GetFields(itemTypeName string) ([]string, bool) {
+	entry, ok := it.getItemType(itemTypeName)
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(entry.typeFields), true
+}
+
+// GetCreatorTypes returns a sorted slice of all allowed creatorType names for itemTypeName.
+func (it *ItemTypeValidator) GetCreatorTypes(itemTypeName string) ([]string, bool) {
+	entry, ok := it.getItemType(itemTypeName)
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(entry.creatorType), true
+}
+
+// GetItemTypeSchema returns the full field and creatorType schema for itemTypeName,
+// including en-US labels, baseField aliases, and primary creator flags.
+func (it *ItemTypeValidator) GetItemTypeSchema(itemTypeName string) (ItemTypeSchema, bool) {
+	entry, ok := it.getItemType(itemTypeName)
+	if !ok {
+		return ItemTypeSchema{}, false
+	}
+
+	label, _ := it.GetItemTypeName(itemTypeName)
+
+	fields := make([]SchemaField, 0, len(entry.typeFields))
+	for _, f := range entry.typeFields {
+		fLabel, _ := it.GetFieldName(f)
+		fields = append(fields, SchemaField{
+			Field:     f,
+			Label:     fLabel,
+			BaseField: entry.baseFields[f],
+		})
+	}
+
+	creators := make([]SchemaCreatorType, 0, len(entry.creatorType))
+	for _, ct := range entry.creatorType {
+		ctLabel, _ := it.GetCreatorTypeName(ct)
+		creators = append(creators, SchemaCreatorType{
+			CreatorType: ct,
+			Label:       ctLabel,
+			Primary:     entry.primaryCreators[ct],
+		})
+	}
+
+	return ItemTypeSchema{
+		ItemType:     itemTypeName,
+		Label:        label,
+		Fields:       fields,
+		CreatorTypes: creators,
+	}, true
 }

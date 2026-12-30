@@ -286,3 +286,77 @@ func TestItemTypeValidatorFromData(t *testing.T) {
 		t.Errorf("expected 'Alpha Field', got %q (ok=%v)", label, ok)
 	}
 }
+
+func TestItemTypeValidatorGetItemTypeSchema(t *testing.T) {
+	checker, err := model.NewItemTypeValidator()
+	if err != nil {
+		t.Fatalf("failed to create NewItemTypeValidator: %v", err)
+	}
+
+	if v := checker.GetSchemaVersion(); v <= 0 {
+		t.Errorf("expected positive schema version, got %d", v)
+	}
+
+	fields, ok := checker.GetFields("artwork")
+	if !ok || len(fields) == 0 {
+		t.Fatalf("expected non-empty fields for artwork, got %v (ok=%v)", fields, ok)
+	}
+	creators, ok := checker.GetCreatorTypes("artwork")
+	if !ok || len(creators) == 0 {
+		t.Fatalf("expected non-empty creatorTypes for artwork, got %v (ok=%v)", creators, ok)
+	}
+	if _, ok := checker.GetFields("nonExistentType"); ok {
+		t.Error("expected GetFields to return false for unknown itemType")
+	}
+	if _, ok := checker.GetCreatorTypes("nonExistentType"); ok {
+		t.Error("expected GetCreatorTypes to return false for unknown itemType")
+	}
+
+	// Ensure returned slices are copies.
+	fields[0] = "mutated"
+	fieldsAgain, _ := checker.GetFields("artwork")
+	if fieldsAgain[0] == "mutated" {
+		t.Error("expected GetFields to return a cloned slice")
+	}
+
+	schema, ok := checker.GetItemTypeSchema("artwork")
+	if !ok {
+		t.Fatal("expected GetItemTypeSchema('artwork') to succeed")
+	}
+	if schema.ItemType != "artwork" || schema.Label != "Artwork" {
+		t.Errorf("unexpected schema header: %+v", schema)
+	}
+
+	foundMediumAlias := false
+	for _, f := range schema.Fields {
+		if f.Field == "artworkMedium" {
+			foundMediumAlias = true
+			if f.BaseField != "medium" {
+				t.Errorf("expected artworkMedium baseField 'medium', got %q", f.BaseField)
+			}
+		}
+	}
+	if !foundMediumAlias {
+		t.Error("expected artworkMedium field in artwork schema")
+	}
+
+	foundPrimaryArtist := false
+	for _, ct := range schema.CreatorTypes {
+		if ct.CreatorType == "artist" {
+			foundPrimaryArtist = true
+			if !ct.Primary {
+				t.Error("expected 'artist' creatorType to be marked primary for artwork")
+			}
+			if ct.Label != "Artist" {
+				t.Errorf("expected 'artist' label 'Artist', got %q", ct.Label)
+			}
+		}
+	}
+	if !foundPrimaryArtist {
+		t.Error("expected 'artist' creatorType in artwork schema")
+	}
+
+	if _, ok := checker.GetItemTypeSchema("nonExistentType"); ok {
+		t.Error("expected GetItemTypeSchema to return false for unknown itemType")
+	}
+}
