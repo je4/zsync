@@ -3,7 +3,6 @@ module github.com/je4/zsync/v2
 go 1.27
 
 require (
-	emperror.dev/errors v0.8.1
 	github.com/BurntSushi/toml v1.6.0
 	github.com/go-git/go-git/v5 v5.19.5
 	github.com/go-sql-driver/mysql v1.11.0
@@ -16,13 +15,12 @@ require (
 	github.com/mash/go-accesslog v1.3.0
 	github.com/maypok86/otter/v2 v2.4.0
 	github.com/minio/minio-go/v7 v7.4.1
-	github.com/op/go-logging v0.0.0-20160315200505-970db520ece7
 	github.com/rs/zerolog v1.35.1
-	gopkg.in/resty.v1 v1.12.0
 )
 
 require (
 	dario.cat/mergo v1.1.0 // indirect
+	emperror.dev/errors v0.8.1 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/ProtonMail/go-crypto v1.5.2 // indirect

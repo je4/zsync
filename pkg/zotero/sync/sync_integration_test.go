@@ -19,7 +19,6 @@ import (
 	"github.com/je4/zsync/v2/pkg/zotero/client"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 	"github.com/je4/zsync/v2/pkg/zotero/storage"
-	"github.com/op/go-logging"
 	"github.com/rs/zerolog"
 )
 
@@ -297,13 +296,12 @@ func TestSyncer_Integration_Database_LocalClient(t *testing.T) {
 		return
 	}
 
-	opLogger := logging.MustGetLogger("test")
 	tempDir := t.TempDir()
 	fsDir := filepath.Join(tempDir, "storage")
 	if err := os.MkdirAll(fsDir, 0755); err != nil {
 		t.Fatalf("failed to create fsDir: %v", err)
 	}
-	fs, err := filesystem.NewLocalFs(fsDir, opLogger)
+	fs, err := filesystem.NewLocalFs(fsDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create local fs: %v", err)
 	}
@@ -331,7 +329,7 @@ func TestSyncer_Integration_Database_LocalClient(t *testing.T) {
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		t.Fatalf("failed to create backupDir: %v", err)
 	}
-	backupFs, err := filesystem.NewLocalFs(backupDir, opLogger)
+	backupFs, err := filesystem.NewLocalFs(backupDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create backup fs: %v", err)
 	}
@@ -341,7 +339,7 @@ func TestSyncer_Integration_Database_LocalClient(t *testing.T) {
 	}
 
 	groupFolder := fmt.Sprintf("%d", groupID)
-	groupExists, err := backupFs.FileExists(groupFolder, "group.json")
+	groupExists, err := backupFs.FileExists(testCtx, groupFolder, "group.json")
 	if err != nil || !groupExists {
 		t.Errorf("expected backup file %s/group.json to exist", groupFolder)
 	}
@@ -367,13 +365,12 @@ func TestSyncer_Integration_Database_CloudClient(t *testing.T) {
 		return
 	}
 
-	opLogger := logging.MustGetLogger("test")
 	tempDir := t.TempDir()
 	fsDir := filepath.Join(tempDir, "storage")
 	if err := os.MkdirAll(fsDir, 0755); err != nil {
 		t.Fatalf("failed to create fsDir: %v", err)
 	}
-	fs, err := filesystem.NewLocalFs(fsDir, opLogger)
+	fs, err := filesystem.NewLocalFs(fsDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create local fs: %v", err)
 	}
@@ -401,7 +398,7 @@ func TestSyncer_Integration_Database_CloudClient(t *testing.T) {
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		t.Fatalf("failed to create backupDir: %v", err)
 	}
-	backupFs, err := filesystem.NewLocalFs(backupDir, opLogger)
+	backupFs, err := filesystem.NewLocalFs(backupDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create backup fs: %v", err)
 	}
@@ -411,7 +408,7 @@ func TestSyncer_Integration_Database_CloudClient(t *testing.T) {
 	}
 
 	groupFolder := fmt.Sprintf("%d", groupID)
-	groupExists, err := backupFs.FileExists(groupFolder, "group.json")
+	groupExists, err := backupFs.FileExists(testCtx, groupFolder, "group.json")
 	if err != nil || !groupExists {
 		t.Errorf("expected backup file %s/group.json to exist", groupFolder)
 	}
@@ -442,13 +439,12 @@ func TestSyncer_Integration_Bidirectional_LocalClient(t *testing.T) {
 		t.Logf("Local Zotero write authorization not available (%v). Subtests requiring write access will be skipped.", authErr)
 	}
 
-	opLogger := logging.MustGetLogger("test")
 	tempDir := t.TempDir()
 	fsDir := filepath.Join(tempDir, "storage")
 	if err := os.MkdirAll(fsDir, 0755); err != nil {
 		t.Fatalf("failed to create fsDir: %v", err)
 	}
-	fs, err := filesystem.NewLocalFs(fsDir, opLogger)
+	fs, err := filesystem.NewLocalFs(fsDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create local fs: %v", err)
 	}
@@ -666,13 +662,12 @@ func TestSyncer_Integration_Bidirectional_CloudClient(t *testing.T) {
 		return
 	}
 
-	opLogger := logging.MustGetLogger("test")
 	tempDir := t.TempDir()
 	fsDir := filepath.Join(tempDir, "storage")
 	if err := os.MkdirAll(fsDir, 0755); err != nil {
 		t.Fatalf("failed to create fsDir: %v", err)
 	}
-	fs, err := filesystem.NewLocalFs(fsDir, opLogger)
+	fs, err := filesystem.NewLocalFs(fsDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create local fs: %v", err)
 	}

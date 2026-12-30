@@ -2,32 +2,32 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
 	"time"
 
-	"encoding/json/v2"
-
-	"emperror.dev/errors"
+	"github.com/je4/utils/v2/pkg/zLogger"
 	"github.com/je4/zsync/v2/pkg/filesystem"
 	"github.com/je4/zsync/v2/pkg/zotero/client"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 	"github.com/je4/zsync/v2/pkg/zotero/storage"
 	"github.com/maypok86/otter/v2"
-	"github.com/op/go-logging"
 )
 
 type Handlers struct {
 	groups  *otter.Cache[int64, *model.Group]
 	cfg     *Config
-	logger  *logging.Logger
+	logger  zLogger.ZLogger
 	storage *storage.Storage
 	client  *client.Client
 	fs      filesystem.FileSystem
 }
 
-func NewHandler(storage *storage.Storage, client *client.Client, fs filesystem.FileSystem, cfg *Config, logger *logging.Logger) *Handlers {
+func NewHandler(storage *storage.Storage, client *client.Client, fs filesystem.FileSystem, cfg *Config, logger zLogger.ZLogger) *Handlers {
 	exp, err := time.ParseDuration(cfg.GroupCacheExpiration)
 	if err != nil {
 		log.Fatalf("error parsing expiration: %v", err)
@@ -70,7 +70,7 @@ func (handlers *Handlers) getGroup(ctx context.Context, groupId int64) (*model.G
 		var err error
 		group, err = handlers.storage.GetGroup(ctx, groupId)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot load group %v", groupId)
+			return nil, fmt.Errorf("cannot load group %v: %w", groupId, err)
 		}
 		handlers.groups.Set(groupId, group)
 	}
@@ -84,7 +84,7 @@ func (handlers *Handlers) groupFromVars(ctx context.Context, vars map[string]str
 	}
 	groupid, err := strconv.ParseInt(groupidstr, 10, 64)
 	if err != nil {
-		return nil, errors.Wrapf(err, "groupid not a number #%v", groupidstr)
+		return nil, fmt.Errorf("groupid not a number #%v: %w", groupidstr, err)
 	}
 	return handlers.getGroup(ctx, groupid)
 }

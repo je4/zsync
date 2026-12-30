@@ -4,14 +4,15 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
-	"emperror.dev/errors"
 	"github.com/je4/zsync/v2/info"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
-	"gopkg.in/resty.v1"
 )
 
 // GetItemVersions fetches a map of item keys to versions modified after
@@ -24,10 +25,10 @@ func (c *Client) GetItemVersions(ctx context.Context, groupId int64, sinceVersio
 		endpoint = fmt.Sprintf("/groups/%v/items", groupId)
 	}
 
-	return fetchPaginatedMap[string, int64](ctx, c, endpoint, 500, func(req *resty.Request) {
-		req.SetQueryParam("since", strconv.FormatInt(sinceVersion, 10)).
-			SetQueryParam("format", "versions")
-	})
+	q := url.Values{}
+	q.Set("since", strconv.FormatInt(sinceVersion, 10))
+	q.Set("format", "versions")
+	return fetchPaginatedMap[string, int64](ctx, c, endpoint, 500, q)
 }
 
 // GetItemsByKey fetches up to 50 items by key from the group, including trashed
@@ -45,31 +46,26 @@ func (c *Client) GetItemsByKey(ctx context.Context, groupId int64, objectKeys []
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetQueryParam("itemKey", strings.Join(objectKeys, ",")).
-		SetQueryParam("includeTrashed", "1")
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, errors.Wrapf(err, "cannot get items from %s", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	q := url.Values{}
+	q.Set("itemKey", strings.Join(objectKeys, ","))
+	q.Set("includeTrashed", "1")
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+		query:   q,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot get items from %s: %w", endpoint, err)
 	}
 	if c.Logger != nil {
-		c.Logger.Debug().Msgf("status: #%v ", resp.StatusCode())
+		c.Logger.Debug().Msgf("status: #%v ", resp.status)
 	}
-	rawBody := resp.Body()
 	items := []model.Item{}
-	if err := json.Unmarshal(rawBody, &items); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, &items); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	c.CheckBackoff(resp.Header())
+	c.CheckBackoff(resp.header)
 	return normalizeItems(items), nil
 }
 
@@ -88,36 +84,31 @@ func (c *Client) GetItemsTrashByKey(ctx context.Context, groupId int64, objectKe
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetQueryParam("itemKey", strings.Join(objectKeys, ","))
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, errors.Wrapf(err, "cannot get items from %s", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	q := url.Values{}
+	q.Set("itemKey", strings.Join(objectKeys, ","))
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+		query:   q,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot get items from %s: %w", endpoint, err)
 	}
 	if c.Logger != nil {
-		c.Logger.Debug().Msgf("status: #%v ", resp.StatusCode())
+		c.Logger.Debug().Msgf("status: #%v ", resp.status)
 	}
-	if resp.StatusCode() == 404 {
+	if resp.status == http.StatusNotFound {
 		return []model.Item{}, nil
 	}
-	if resp.StatusCode() >= 400 {
-		return nil, errors.Errorf("failed to get items from %s with status %d: %s", endpoint, resp.StatusCode(), string(resp.Body()))
+	if resp.status >= 400 {
+		return nil, fmt.Errorf("failed to get items from %s with status %d: %s", endpoint, resp.status, string(resp.body))
 	}
-	rawBody := resp.Body()
 	items := []model.Item{}
-	if err := json.Unmarshal(rawBody, &items); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, &items); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	c.CheckBackoff(resp.Header())
+	c.CheckBackoff(resp.header)
 	return normalizeItems(items), nil
 }
 
@@ -129,29 +120,22 @@ func (c *Client) GetItemByKey(ctx context.Context, groupId int64, key string) (*
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json")
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, errors.Wrapf(err, "cannot get item %s from %s", key, endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot get item %s from %s: %w", key, endpoint, err)
 	}
-	if resp.StatusCode() == 404 {
+	if resp.status == http.StatusNotFound {
 		return nil, nil
 	}
-	rawBody := resp.Body()
 	item := &model.Item{}
-	if err := json.Unmarshal(rawBody, item); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, item); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	c.CheckBackoff(resp.Header())
+	c.CheckBackoff(resp.header)
 	if item.Data.Collections == nil {
 		item.Data.Collections = []string{}
 	}
@@ -159,35 +143,32 @@ func (c *Client) GetItemByKey(ctx context.Context, groupId int64, key string) (*
 }
 
 // GetItemsQuery queries group items with arbitrary Zotero API query parameters
-// and returns the normalized items together with the raw Resty response.
-func (c *Client) GetItemsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Item, *resty.Response, error) {
+// and returns the normalized items together with the raw HTTP response.
+func (c *Client) GetItemsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Item, *http.Response, error) {
 	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetQueryParams(queryParams)
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, nil, errors.Wrapf(err, "cannot get items from %s", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	q := url.Values{}
+	for k, v := range queryParams {
+		q.Set(k, v)
 	}
-	c.CheckBackoff(resp.Header())
-	rawBody := resp.Body()
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+		query:   q,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot get items from %s: %w", endpoint, err)
+	}
+	c.CheckBackoff(resp.header)
 	items := []model.Item{}
-	if err := json.Unmarshal(rawBody, &items); err != nil {
-		return nil, resp, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, &items); err != nil {
+		return nil, resp.raw, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	return normalizeItems(items), resp, nil
+	return normalizeItems(items), resp.raw, nil
 }
 
 // normalizeItems makes sure that the optional collections list is never nil,
@@ -209,42 +190,43 @@ func (c *Client) CreateItems(ctx context.Context, groupId int64, items []model.I
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
-	req := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetBody(items)
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
 	if lastModifiedVersion != nil && *lastModifiedVersion > 0 {
-		req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
+		headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
 	}
 
-	var resp *resty.Response
+	var resp *apiResponse
 	var err error
 	for {
-		resp, err = req.Post(endpoint)
+		resp, err = c.doRequest(ctx, http.MethodPost, endpoint, requestOptions{
+			headers:  headers,
+			jsonBody: items,
+		})
 		if err != nil {
-			return nil, errors.Wrapf(err, "create items with %s", endpoint)
+			return nil, fmt.Errorf("create items with %s: %w", endpoint, err)
 		}
-		if resp.StatusCode() == 412 && lastModifiedVersion != nil {
-			if lmv, lErr := strconv.ParseInt(resp.Header().Get("Last-Modified-Version"), 10, 64); lErr == nil && lmv > 0 {
+		if resp.status == http.StatusPreconditionFailed && lastModifiedVersion != nil {
+			if lmv, lErr := strconv.ParseInt(resp.header.Get("Last-Modified-Version"), 10, 64); lErr == nil && lmv > 0 {
 				*lastModifiedVersion = lmv
-				req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
+				headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
 				continue
 			}
 		}
-		if !c.CheckRetry(resp.Header()) {
+		if !c.CheckRetry(resp.header) {
 			break
 		}
 	}
-	c.CheckBackoff(resp.Header())
-	if resp.StatusCode() >= 400 {
-		return nil, errors.Errorf("create items failed with status %d: %s", resp.StatusCode(), string(resp.Body()))
+	c.CheckBackoff(resp.header)
+	if resp.status >= 400 {
+		return nil, fmt.Errorf("create items failed with status %d: %s", resp.status, string(resp.body))
 	}
 	result := &model.ItemCollectionCreateResult{}
-	if err := json.Unmarshal(resp.Body(), result); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal result %s", string(resp.Body()))
+	if err := json.Unmarshal(resp.body, result); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal result %s: %w", string(resp.body), err)
 	}
 	if lastModifiedVersion != nil {
-		if h, err := strconv.ParseInt(resp.RawResponse.Header.Get("Last-Modified-Version"), 10, 64); err == nil && h > *lastModifiedVersion {
+		if h, err := strconv.ParseInt(resp.header.Get("Last-Modified-Version"), 10, 64); err == nil && h > *lastModifiedVersion {
 			*lastModifiedVersion = h
 		}
 	}
@@ -264,49 +246,50 @@ func (c *Client) UpdateItem(ctx context.Context, groupId int64, item *model.Item
 		sendData.Key = ""
 	}
 	items := []model.ItemGeneric{sendData}
-	req := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetBody(items)
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
 	if lastModifiedVersion != nil && *lastModifiedVersion > 0 {
-		req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
+		headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
 	}
 
-	var resp *resty.Response
+	var resp *apiResponse
 	var err error
 	for {
-		resp, err = req.Post(endpoint)
+		resp, err = c.doRequest(ctx, http.MethodPost, endpoint, requestOptions{
+			headers:  headers,
+			jsonBody: items,
+		})
 		if err != nil {
-			return "", errors.Wrapf(err, "update item %v with %s", item.Key, endpoint)
+			return "", fmt.Errorf("update item %v with %s: %w", item.Key, endpoint, err)
 		}
-		if resp.StatusCode() == 412 && lastModifiedVersion != nil {
-			if lmv, lErr := strconv.ParseInt(resp.Header().Get("Last-Modified-Version"), 10, 64); lErr == nil && lmv > 0 {
+		if resp.status == http.StatusPreconditionFailed && lastModifiedVersion != nil {
+			if lmv, lErr := strconv.ParseInt(resp.header.Get("Last-Modified-Version"), 10, 64); lErr == nil && lmv > 0 {
 				*lastModifiedVersion = lmv
-				req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
+				headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
 				continue
 			}
 		}
-		if !c.CheckRetry(resp.Header()) {
+		if !c.CheckRetry(resp.header) {
 			break
 		}
 	}
-	c.CheckBackoff(resp.Header())
-	if resp.StatusCode() >= 400 {
-		return "", errors.Errorf("update item failed with status %d: %s", resp.StatusCode(), string(resp.Body()))
+	c.CheckBackoff(resp.header)
+	if resp.status >= 400 {
+		return "", fmt.Errorf("update item failed with status %d: %s", resp.status, string(resp.body))
 	}
 
 	result := &model.ItemCollectionCreateResult{}
-	if err := json.Unmarshal(resp.Body(), result); err != nil {
-		return "", errors.Wrapf(err, "cannot unmarshal result %s", string(resp.Body()))
+	if err := json.Unmarshal(resp.body, result); err != nil {
+		return "", fmt.Errorf("cannot unmarshal result %s: %w", string(resp.body), err)
 	}
 	if lastModifiedVersion != nil {
-		if h, err := strconv.ParseInt(resp.RawResponse.Header.Get("Last-Modified-Version"), 10, 64); err == nil && h > *lastModifiedVersion {
+		if h, err := strconv.ParseInt(resp.header.Get("Last-Modified-Version"), 10, 64); err == nil && h > *lastModifiedVersion {
 			*lastModifiedVersion = h
 		}
 	}
 	successKey, err := result.CheckSuccess(0)
 	if err != nil {
-		return "", errors.Wrapf(err, "could not update item #%v.%v", groupId, item.Key)
+		return "", fmt.Errorf("could not update item #%v.%v: %w", groupId, item.Key, err)
 	}
 	return successKey, nil
 }
@@ -318,36 +301,30 @@ func (c *Client) DeleteItem(ctx context.Context, groupId int64, itemKey string, 
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: DELETE %s", endpoint)
 	}
-	req := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json")
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
 	if lastModifiedVersion > 0 {
-		req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", lastModifiedVersion))
+		headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", lastModifiedVersion))
 	}
 
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = req.Delete(endpoint)
-		if err != nil {
-			return errors.Wrapf(err, "delete item %v with %s", itemKey, endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	resp, err := c.doRequestWithRetry(ctx, http.MethodDelete, endpoint, requestOptions{
+		headers: headers,
+	})
+	if err != nil {
+		return fmt.Errorf("delete item %v with %s: %w", itemKey, endpoint, err)
 	}
-	c.CheckBackoff(resp.Header())
-	switch resp.StatusCode() {
-	case 200, 204:
+	c.CheckBackoff(resp.header)
+	switch resp.status {
+	case http.StatusOK, http.StatusNoContent:
 		return nil
-	case 409:
-		return errors.Errorf("delete: Conflict: the target library #%v is locked", groupId)
-	case 412:
-		return errors.Errorf("delete: Precondition failed: The item #%v.%v has changed since retrieval", groupId, itemKey)
-	case 428:
+	case http.StatusConflict:
+		return fmt.Errorf("delete: Conflict: the target library #%v is locked", groupId)
+	case http.StatusPreconditionFailed:
+		return fmt.Errorf("delete: Precondition failed: The item #%v.%v has changed since retrieval", groupId, itemKey)
+	case http.StatusPreconditionRequired:
 		return errors.New("delete: Precondition required: If-Unmodified-Since-Version was not provided.")
 	default:
-		return errors.Errorf("delete item failed with status code %d", resp.StatusCode())
+		return fmt.Errorf("delete item failed with status code %d", resp.status)
 	}
 }
 
@@ -358,32 +335,26 @@ func (c *Client) DownloadAttachment(ctx context.Context, groupId int64, itemKey 
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json")
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, "", "", errors.Wrapf(err, "cannot get attachment from %s", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+	})
+	if err != nil {
+		return nil, "", "", fmt.Errorf("cannot get attachment from %s: %w", endpoint, err)
 	}
-	body := resp.Body()
-	contentType := resp.Header().Get("Content-Type")
+	body := resp.body
+	contentType := resp.header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	md5str := resp.Header().Get("ETag")
+	md5str := resp.header.Get("ETag")
 	md5str = strings.Trim(md5str, "\"")
 	if md5str == "" {
 		md5sink := md5.New()
 		md5str = fmt.Sprintf("%x", md5sink.Sum(body))
 	}
-	c.CheckBackoff(resp.Header())
+	c.CheckBackoff(resp.header)
 	return body, contentType, md5str, nil
 }
 
@@ -407,54 +378,55 @@ func (c *Client) UploadAttachment(ctx context.Context, groupId int64, itemKey st
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
 
+	authHeaders := http.Header{}
+	authHeaders.Set("If-None-Match", "*")
+	form := url.Values{}
+	form.Set("md5", md5Hash)
+	form.Set("filename", filename)
+	form.Set("filesize", fmt.Sprintf("%v", len(data)))
+	form.Set("mtime", fmt.Sprintf("%v", mtime))
+
 	authAttempts := 0
-	var resp *resty.Response
+	var resp *apiResponse
 	var err error
 	for {
 		authAttempts++
-		resp, err = c.client.R().
-			SetContext(ctx).
-			SetHeader("Content-Type", "application/x-www-form-urlencoded").
-			SetHeader("If-None-Match", "*").
-			SetFormData(map[string]string{
-				"md5":      md5Hash,
-				"filename": filename,
-				"filesize": fmt.Sprintf("%v", len(data)),
-				"mtime":    fmt.Sprintf("%v", mtime),
-			}).
-			Post(endpoint)
+		resp, err = c.doRequest(ctx, http.MethodPost, endpoint, requestOptions{
+			headers:  authHeaders,
+			formData: form,
+		})
 		if err != nil {
-			return "", errors.Wrapf(err, "upload attachment auth for item %v with %s", itemKey, endpoint)
+			return "", fmt.Errorf("upload attachment auth for item %v with %s: %w", itemKey, endpoint, err)
 		}
-		if resp.StatusCode() == 429 && authAttempts < 5 {
-			if c.CheckRetry(resp.Header()) {
+		if resp.status == http.StatusTooManyRequests && authAttempts < 5 {
+			if c.CheckRetry(resp.header) {
 				continue
 			}
 		}
-		if !c.CheckRetry(resp.Header()) {
+		if !c.CheckRetry(resp.header) {
 			break
 		}
 	}
-	c.CheckBackoff(resp.Header())
-	switch resp.StatusCode() {
-	case 200:
-	case 403:
-		return "", errors.Errorf("file editing denied for item %v with %s", itemKey, endpoint)
-	case 412:
-		return "", errors.Errorf("file precondition failed. please solve conflict for item %v with %s", itemKey, endpoint)
-	case 413:
-		return "", errors.Errorf("file too large. please upgrade storage for item %v with %s", itemKey, endpoint)
-	case 428:
-		return "", errors.Errorf("file precondition required. If-Match or If-None-Match was not provided for item %v with %s", itemKey, endpoint)
-	case 429:
-		return "", errors.Errorf("file too many requests. Too many unfinished uploads for item %v with %s", itemKey, endpoint)
+	c.CheckBackoff(resp.header)
+	switch resp.status {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		return "", fmt.Errorf("file editing denied for item %v with %s", itemKey, endpoint)
+	case http.StatusPreconditionFailed:
+		return "", fmt.Errorf("file precondition failed. please solve conflict for item %v with %s", itemKey, endpoint)
+	case http.StatusRequestEntityTooLarge:
+		return "", fmt.Errorf("file too large. please upgrade storage for item %v with %s", itemKey, endpoint)
+	case http.StatusPreconditionRequired:
+		return "", fmt.Errorf("file precondition required. If-Match or If-None-Match was not provided for item %v with %s", itemKey, endpoint)
+	case http.StatusTooManyRequests:
+		return "", fmt.Errorf("file too many requests. Too many unfinished uploads for item %v with %s", itemKey, endpoint)
 	default:
-		return "", errors.Errorf("file unknown error #%v for item %v with %s", resp.Status(), itemKey, endpoint)
+		return "", fmt.Errorf("file unknown error #%v for item %v with %s", resp.raw.Status, itemKey, endpoint)
 	}
 
 	var result map[string]string
-	if err = json.Unmarshal(resp.Body(), &result); err != nil {
-		return "", errors.Wrapf(err, "cannot unmarshal result %s", string(resp.Body()))
+	if err = json.Unmarshal(resp.body, &result); err != nil {
+		return "", fmt.Errorf("cannot unmarshal result %s: %w", string(resp.body), err)
 	}
 	if _, ok := result["exists"]; ok {
 		// already there
@@ -466,39 +438,37 @@ func (c *Client) UploadAttachment(ctx context.Context, groupId int64, itemKey st
 	*/
 	uploadUrl, ok := result["url"]
 	if !ok {
-		return "", errors.Errorf("no url in upload authorization %v", string(resp.Body()))
+		return "", fmt.Errorf("no url in upload authorization %v", string(resp.body))
 	}
 	resultContentType, ok := result["contentType"]
 	if !ok {
 		resultContentType = contentType
 	}
-	prefix, ok := result["prefix"]
-	if !ok {
-		prefix = ""
-	}
-	suffix, ok := result["suffix"]
-	if !ok {
-		suffix = ""
-	}
+	prefix := result["prefix"]
+	suffix := result["suffix"]
 	uploadKey, ok := result["uploadKey"]
 	if !ok {
-		return "", errors.Errorf("no uploadKey in upload authorization %v", string(resp.Body()))
+		return "", fmt.Errorf("no uploadKey in upload authorization %v", string(resp.body))
 	}
 
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", uploadUrl)
 	}
-	uploadResp, err := resty.New().R().
-		SetContext(ctx).
-		SetHeader("User-Agent", info.GetUserAgent()).
-		SetHeader("Content-Type", resultContentType).
-		SetBody(append([]byte(prefix), append(data, []byte(suffix)...)...)).
-		Post(uploadUrl)
+	uploadPayload := append([]byte(prefix), append(data, []byte(suffix)...)...)
+	uploadReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadUrl, strings.NewReader(string(uploadPayload)))
 	if err != nil {
-		return "", errors.Wrapf(err, "error uploading file to %v", uploadUrl)
+		return "", fmt.Errorf("error creating upload request for %v: %w", uploadUrl, err)
 	}
-	if uploadResp.StatusCode() != 201 && uploadResp.StatusCode() != 200 && uploadResp.StatusCode() != 204 {
-		return "", errors.Errorf("error uploading file with status %v - %v", uploadResp.Status(), uploadResp.Body())
+	uploadReq.Header.Set("User-Agent", info.GetUserAgent())
+	uploadReq.Header.Set("Content-Type", resultContentType)
+	uploadReq.ContentLength = int64(len(uploadPayload))
+	uploadResp, err := http.DefaultClient.Do(uploadReq)
+	if err != nil {
+		return "", fmt.Errorf("error uploading file to %v: %w", uploadUrl, err)
+	}
+	defer uploadResp.Body.Close()
+	if uploadResp.StatusCode != http.StatusCreated && uploadResp.StatusCode != http.StatusOK && uploadResp.StatusCode != http.StatusNoContent {
+		return "", fmt.Errorf("error uploading file with status %v", uploadResp.Status)
 	}
 
 	/**
@@ -507,27 +477,24 @@ func (c *Client) UploadAttachment(ctx context.Context, groupId int64, itemKey st
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
-	h := c.client.R().
-		SetContext(ctx).
-		SetHeader("If-None-Match", "*")
-	for {
-		resp, err = h.
-			SetFormData(map[string]string{"upload": uploadKey}).
-			Post(endpoint)
-		if err != nil {
-			return "", errors.Wrapf(err, "cannot register upload %v", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	regHeaders := http.Header{}
+	regHeaders.Set("If-None-Match", "*")
+	regForm := url.Values{}
+	regForm.Set("upload", uploadKey)
+	resp, err = c.doRequestWithRetry(ctx, http.MethodPost, endpoint, requestOptions{
+		headers:  regHeaders,
+		formData: regForm,
+	})
+	if err != nil {
+		return "", fmt.Errorf("cannot register upload %v: %w", endpoint, err)
 	}
-	c.CheckBackoff(resp.Header())
-	switch resp.StatusCode() {
-	case 200, 204:
-	case 412:
-		return "", errors.Errorf("Precondition failed - The file has changed remotely since retrieval for item %v.%v", groupId, itemKey)
+	c.CheckBackoff(resp.header)
+	switch resp.status {
+	case http.StatusOK, http.StatusNoContent:
+	case http.StatusPreconditionFailed:
+		return "", fmt.Errorf("Precondition failed - The file has changed remotely since retrieval for item %v.%v", groupId, itemKey)
 	default:
-		return "", errors.Errorf("register upload failed with status %v", resp.StatusCode())
+		return "", fmt.Errorf("register upload failed with status %v", resp.status)
 	}
 	return md5Hash, nil
 }

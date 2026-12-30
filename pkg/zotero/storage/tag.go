@@ -3,8 +3,8 @@ package storage
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 
-	"emperror.dev/errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 )
@@ -17,7 +17,7 @@ func (s *Storage) CreateTag(ctx context.Context, groupId int64, tag model.Tag) e
 	}
 	metastr, err := json.Marshal(tag.Meta)
 	if err != nil {
-		return errors.Wrapf(err, "cannot marshal meta %v", tag.Meta)
+		return fmt.Errorf("cannot marshal meta %v: %w", tag.Meta, err)
 	}
 	params := pgx.NamedArgs{
 		"tag":     tag.Tag,
@@ -29,7 +29,7 @@ func (s *Storage) CreateTag(ctx context.Context, groupId int64, tag model.Tag) e
 		if IsUniqueViolation(err, "pk_tags") {
 			return nil
 		}
-		return errors.Wrapf(err, "cannot execute %s: %v", SQLInsertTag, params)
+		return fmt.Errorf("cannot execute %s: %v: %w", SQLInsertTag, params, err)
 	}
 	return nil
 }
@@ -44,7 +44,7 @@ func (s *Storage) DeleteTag(ctx context.Context, groupId int64, tag string) erro
 		"library": groupId,
 	}
 	if _, err := s.db.Exec(ctx, SQLDeleteTag, params); err != nil {
-		return errors.Wrapf(err, "error executing %s: %v", SQLDeleteTag, params)
+		return fmt.Errorf("error executing %s: %v: %w", SQLDeleteTag, params, err)
 	}
 	return nil
 }
@@ -61,7 +61,7 @@ func (s *Storage) DeleteTags(ctx context.Context, groupId int64, tags []string) 
 	}
 	tag, err := s.db.Exec(ctx, SQLDeleteTags, params)
 	if err != nil {
-		return 0, errors.Wrapf(err, "error executing %s: %v", SQLDeleteTags, params)
+		return 0, fmt.Errorf("error executing %s: %v: %w", SQLDeleteTags, params, err)
 	}
 	return tag.RowsAffected(), nil
 }

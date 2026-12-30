@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"time"
 
-	"emperror.dev/errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 )
@@ -20,11 +20,11 @@ func (s *Storage) groupFromRow(row pgx.Row) (*model.Group, error) {
 		if IsEmptyResult(err) {
 			return nil, nil
 		}
-		return nil, errors.Wrapf(err, "cannot scan row")
+		return nil, fmt.Errorf("cannot scan row: %w", err)
 	}
 	if datastr.Valid {
 		if err := json.Unmarshal([]byte(datastr.String), &group.Data); err != nil {
-			return nil, errors.Wrapf(err, "cannot unmarshal group data: %s", datastr.String)
+			return nil, fmt.Errorf("cannot unmarshal group data: %s: %w", datastr.String, err)
 		}
 	}
 	if gitlab.Valid {
@@ -62,11 +62,11 @@ func (s *Storage) GetGroup(ctx context.Context, groupId int64) (*model.Group, er
 		&gitlab)
 	if err != nil {
 		if !IsEmptyResult(err) {
-			return nil, errors.Wrapf(err, "error scanning result of %s: %v", SQLGetGroup, groupId)
+			return nil, fmt.Errorf("error scanning result of %s: %v: %w", SQLGetGroup, groupId, err)
 		}
 		active, direction, err := s.CreateEmptyGroup(ctx, groupId)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot create empty Group %v", groupId)
+			return nil, fmt.Errorf("cannot create empty Group %v: %w", groupId, err)
 		}
 		group.Active = active
 		group.Direction = direction
@@ -79,7 +79,7 @@ func (s *Storage) GetGroup(ctx context.Context, groupId int64) (*model.Group, er
 	if jsonstr.Valid {
 		err = json.Unmarshal([]byte(jsonstr.String), &group.Data)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot unmarshal Group data %s", jsonstr.String)
+			return nil, fmt.Errorf("cannot unmarshal Group data %s: %w", jsonstr.String, err)
 		}
 	}
 	group.Init()
@@ -94,14 +94,14 @@ func (s *Storage) GetGroups(ctx context.Context) ([]*model.Group, error) {
 	}
 	rows, err := s.db.Query(ctx, SQLGetGroups)
 	if err != nil {
-		return nil, errors.Wrapf(err, "error executing sql query: %v", SQLGetGroups)
+		return nil, fmt.Errorf("error executing sql query: %v: %w", SQLGetGroups, err)
 	}
 	ids := []int64{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return nil, errors.Wrap(err, "cannot scan row")
+			return nil, fmt.Errorf("cannot scan row: %w", err)
 		}
 		ids = append(ids, id)
 	}
@@ -135,7 +135,7 @@ func (s *Storage) CreateEmptyGroup(ctx context.Context, groupId int64) (bool, mo
 	paramsGroup := pgx.NamedArgs{"id": groupId}
 	_, err := s.db.Exec(ctx, SQLInsertEmptyGroup, paramsGroup)
 	if err != nil {
-		return false, model.SyncDirection_None, errors.Wrapf(err, "cannot execute %s: %v", SQLInsertEmptyGroup, groupId)
+		return false, model.SyncDirection_None, fmt.Errorf("cannot execute %s: %v: %w", SQLInsertEmptyGroup, groupId, err)
 	}
 	paramsSyncGroup := pgx.NamedArgs{
 		"id":        groupId,
@@ -147,11 +147,11 @@ func (s *Storage) CreateEmptyGroup(ctx context.Context, groupId int64) (bool, mo
 		if IsUniqueViolation(err, "syncgroups_pkey") {
 			var dirstr string
 			if err := s.db.QueryRow(ctx, SQLGetSyncGroupActiveDirection, paramsGroup).Scan(&active, &dirstr); err != nil {
-				return false, model.SyncDirection_None, errors.Wrapf(err, "cannot execute %s: %v", SQLGetSyncGroupActiveDirection, groupId)
+				return false, model.SyncDirection_None, fmt.Errorf("cannot execute %s: %v: %w", SQLGetSyncGroupActiveDirection, groupId, err)
 			}
 			direction = model.SyncDirectionId[dirstr]
 		} else {
-			return false, model.SyncDirection_None, errors.Wrapf(err, "cannot execute %s: %v", SQLInsertEmptySyncGroup, paramsSyncGroup)
+			return false, model.SyncDirection_None, fmt.Errorf("cannot execute %s: %v: %w", SQLInsertEmptySyncGroup, paramsSyncGroup, err)
 		}
 	}
 	return active, direction, nil
@@ -163,7 +163,7 @@ func (s *Storage) ClearGroup(ctx context.Context, groupId int64) error {
 	params := pgx.NamedArgs{"id": groupId}
 	_, err := s.db.Exec(ctx, SQLClearGroup, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s: %v", SQLClearGroup, groupId)
+		return fmt.Errorf("cannot execute %s: %v: %w", SQLClearGroup, groupId, err)
 	}
 	return nil
 }
@@ -172,7 +172,7 @@ func (s *Storage) ClearGroup(ctx context.Context, groupId int64) error {
 func (s *Storage) UpdateGroup(ctx context.Context, group *model.Group) error {
 	data, err := json.Marshal(group.Data, jsontext.WithIndent("  "))
 	if err != nil {
-		return errors.Wrapf(err, "cannot marshal Group data")
+		return fmt.Errorf("cannot marshal Group data: %w", err)
 	}
 
 	params := pgx.NamedArgs{
@@ -188,7 +188,7 @@ func (s *Storage) UpdateGroup(ctx context.Context, group *model.Group) error {
 	}
 	_, err = s.db.Exec(ctx, SQLUpdateGroup, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s: %v", SQLUpdateGroup, params)
+		return fmt.Errorf("cannot execute %s: %v: %w", SQLUpdateGroup, params, err)
 	}
 
 	return nil
@@ -201,7 +201,7 @@ func (s *Storage) UpdateGroupGitlabTimestamp(ctx context.Context, groupId int64,
 		"id":     groupId,
 	}
 	if _, err := s.db.Exec(ctx, SQLUpdateGroupGitlabTimestamp, params); err != nil {
-		return errors.Wrapf(err, "cannot update timestamp for group #%v", groupId)
+		return fmt.Errorf("cannot update timestamp for group #%v: %w", groupId, err)
 	}
 	return nil
 }

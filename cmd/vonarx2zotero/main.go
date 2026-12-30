@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strconv"
@@ -13,41 +14,29 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/je4/utils/v2/pkg/zLogger"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 	"github.com/je4/zsync/v2/pkg/zotero/storage"
-	"github.com/op/go-logging"
 	"github.com/rs/zerolog"
 )
 
-type logger struct {
-	handle *os.File
-}
-
 var zoterogroup int64 = 2604593
 
-var _logformat = logging.MustStringFormatter(
-	`%{time:2006-01-02T15:04:05.000} %{shortfunc} > %{level:.5s} - %{message}`,
-)
-
-func CreateLogger(module string, logfile string, loglevel string) (log *logging.Logger, lf *os.File) {
-	log = logging.MustGetLogger(module)
-	var err error
+func createLogger(logfile string, loglevel string) (zLogger.ZLogger, *os.File) {
+	var out io.Writer = os.Stderr
+	var lf *os.File
 	if logfile != "" {
+		var err error
 		lf, err = os.OpenFile(logfile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 		if err != nil {
-			log.Errorf("Cannot open logfile %v: %v", logfile, err)
+			log.Printf("cannot open logfile %v: %v", logfile, err)
+		} else {
+			out = lf
 		}
-	} else {
-		lf = os.Stderr
 	}
-	backend := logging.NewLogBackend(lf, "", 0)
-	backendLeveled := logging.AddModuleLevel(backend)
-	backendLeveled.SetLevel(logging.GetLevel(loglevel), "")
-
-	logging.SetFormatter(_logformat)
-	logging.SetBackend(backendLeveled)
-
-	return
+	output := zerolog.ConsoleWriter{Out: out, TimeFormat: time.RFC3339}
+	logger := zerolog.New(output).With().Timestamp().Logger().Level(zLogger.LogLevel(loglevel))
+	return &logger, lf
 }
 
 func main() {
@@ -59,8 +48,10 @@ func main() {
 	config := LoadConfig(*cfgfile)
 
 	// create logger instance
-	logger, lf := CreateLogger("vonarx2zotero", config.Logfile, config.Loglevel)
-	defer lf.Close()
+	logger, lf := createLogger(config.Logfile, config.Loglevel)
+	if lf != nil {
+		defer lf.Close()
+	}
 
 	// get database connection handle
 	sourceDB, err := sql.Open(config.VonArxVidDB.ServerType, config.VonArxVidDB.DSN)
@@ -88,8 +79,7 @@ func main() {
 		panic(err.Error())
 	}
 
-	zlog := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr}).With().Timestamp().Logger()
-	zotStorage := storage.NewStorage(zoteroDB, false, &zlog)
+	zotStorage := storage.NewStorage(zoteroDB, false, logger)
 	ctx := context.Background()
 
 	mediasqlstr := "select " +
@@ -107,7 +97,7 @@ func main() {
 
 	getMediaStmt, err := sourceDB.Prepare(mediasqlstr)
 	if err != nil {
-		logger.Errorf("cannot prepare statement %s - %v", mediasqlstr, err)
+		logger.Error().Msgf("cannot prepare statement %s - %v", mediasqlstr, err)
 		return
 	}
 
@@ -118,7 +108,7 @@ func main() {
 		" FROM rfid.source_von_arx_video "
 	rows, err := sourceDB.Query(sqlstr)
 	if err != nil {
-		logger.Errorf("cannot execute query %s - %v", sqlstr, err)
+		logger.Error().Msgf("cannot execute query %s - %v", sqlstr, err)
 		return
 	}
 	defer rows.Close()
@@ -133,7 +123,7 @@ func main() {
 			&Aufgabenstellung, &Dauer_Bezeichnung, &Prodjahrbez, &Produktionsjahr, &Ton, &Anzahl_Beispiele, &Art_der_Produktion,
 			&Filmmaterial, &Minuten, &Rollennummer, &Rollenthema, &Sekunden, &Verweis_auf_Publikation, &Bemerkung, &Dauer_Sekunden,
 			&Dozenten, &Varianten, &Weitere_Angaben_zur_Person); err != nil {
-			logger.Errorf("error scanning values - %v", err)
+			logger.Error().Msgf("error scanning values - %v", err)
 			return
 		}
 
@@ -252,7 +242,7 @@ func main() {
 				break
 			}
 			if coll == nil {
-				logger.Infof("creating collection %v", Klasse)
+				logger.Info().Msgf("creating collection %v", Klasse)
 				coll, err = zotStorage.CreateCollection(ctx, zoterogroup, &model.CollectionData{
 					Key:              model.CreateKey(),
 					Name:             Klasse,
@@ -293,7 +283,7 @@ func main() {
 			}
 		}
 
-		logger.Infof("%v", item)
+		logger.Info().Msgf("%v", item)
 
 		technote, err := zotStorage.GetItemByOldid(ctx, zoterogroup, fmt.Sprintf("%v.tech", FILM_NUMMER))
 		if err != nil {
@@ -351,7 +341,7 @@ func main() {
 		}
 		rows2, err := getMediaStmt.Query(params...)
 		if err != nil {
-			logger.Errorf("cannot execute query %s / %v - %v", mediasqlstr, params, err)
+			logger.Error().Msgf("cannot execute query %s / %v - %v", mediasqlstr, params, err)
 			return
 		}
 		defer rows2.Close()

@@ -4,8 +4,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"time"
-
-	"emperror.dev/errors"
 )
 
 // StringOrBool decodes JSON string values and coerces non-string values (such
@@ -70,7 +68,7 @@ func (rl *Relations) UnmarshalJSON(data []byte) error {
 		}
 	case []any:
 		if len(d) > 0 {
-			return errors.New(fmt.Sprintf("invalid object list for type Relations - %s", string(data)))
+			return fmt.Errorf("invalid object list for type Relations - %s", string(data))
 		}
 		*rl = Relations{}
 	}

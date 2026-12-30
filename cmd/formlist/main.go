@@ -5,43 +5,36 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
-	"emperror.dev/errors"
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/je4/utils/v2/pkg/zLogger"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 	"github.com/je4/zsync/v2/pkg/zotero/storage"
-	"github.com/op/go-logging"
 	"github.com/rs/zerolog"
 )
 
-var _logformat = logging.MustStringFormatter(
-	`%{time:2006-01-02T15:04:05.000} %{shortfunc} > %{level:.5s} - %{message}`,
-)
-
-func CreateLogger(module string, logfile string, loglevel string) (log *logging.Logger, lf *os.File) {
-	log = logging.MustGetLogger(module)
-	var err error
+func createLogger(logfile string, loglevel string) (zLogger.ZLogger, *os.File) {
+	var out io.Writer = os.Stderr
+	var lf *os.File
 	if logfile != "" {
+		var err error
 		lf, err = os.OpenFile(logfile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 		if err != nil {
-			log.Errorf("Cannot open logfile %v: %v", logfile, err)
+			log.Printf("cannot open logfile %v: %v", logfile, err)
+		} else {
+			out = lf
 		}
-	} else {
-		lf = os.Stderr
 	}
-	backend := logging.NewLogBackend(lf, "", 0)
-	backendLeveled := logging.AddModuleLevel(backend)
-	backendLeveled.SetLevel(logging.GetLevel(loglevel), "")
-
-	logging.SetFormatter(_logformat)
-	logging.SetBackend(backendLeveled)
-
-	return
+	output := zerolog.ConsoleWriter{Out: out, TimeFormat: time.RFC3339}
+	logger := zerolog.New(output).With().Timestamp().Logger().Level(zLogger.LogLevel(loglevel))
+	return &logger, lf
 }
 
 func meta2string(vals []Value, kit string) string {
@@ -84,8 +77,10 @@ func main() {
 		log.Fatalf("error pinging database: %v", err)
 	}
 
-	logger, lf := CreateLogger("formlist", config.Logfile, config.Loglevel)
-	defer lf.Close()
+	logger, lf := createLogger(config.Logfile, config.Loglevel)
+	if lf != nil {
+		defer lf.Close()
+	}
 
 	// get database connection handle
 	zoteroDB, err := pgxpool.New(context.Background(), config.ZoteroDB.DSN)
@@ -100,8 +95,7 @@ func main() {
 		panic(err.Error())
 	}
 
-	zlog := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr}).With().Timestamp().Logger()
-	zotStorage := storage.NewStorage(zoteroDB, false, &zlog)
+	zotStorage := storage.NewStorage(zoteroDB, false, logger)
 	ctx := context.Background()
 
 	form := &Form{
@@ -112,22 +106,22 @@ func main() {
 
 	t2zot, err := form.GetTypes()
 	if err != nil {
-		logger.Errorf("%v", err)
+		logger.Error().Msgf("%v", err)
 		return
 	}
 
-	logger.Infof("%v", t2zot)
+	logger.Info().Msgf("%v", t2zot)
 
 	for key, zoterogroup := range t2zot {
 		form.IterateObjects(key, zoterogroup, func(obj *Object) error {
-			logger.Infof("%v", obj)
+			logger.Info().Msgf("%v", obj)
 			for key, vals := range obj.Metadata {
-				form.log.Infof("%s: %v", key, vals)
+				form.log.Info().Msgf("%s: %v", key, vals)
 			}
 
 			item, err := form.storage.GetItemByOldid(ctx, zoterogroup, fmt.Sprintf("%v", obj.Objectid))
 			if err != nil {
-				return errors.Wrapf(err, "cannot load item by oldid #%v - %v", zoterogroup, obj.Objectid)
+				return fmt.Errorf("cannot load item by oldid #%v - %v: %w", zoterogroup, obj.Objectid, err)
 			}
 
 			itemData := model.ItemGeneric{}
@@ -205,7 +199,7 @@ func main() {
 			if item == nil {
 				item, err = form.storage.CreateItem(ctx, zoterogroup, &itemData, &itemMeta, fmt.Sprintf("%v", obj.Objectid))
 				if err != nil {
-					return errors.Wrapf(err, "cannot create item #%v - %v", zoterogroup, obj.Objectid)
+					return fmt.Errorf("cannot create item #%v - %v: %w", zoterogroup, obj.Objectid, err)
 				}
 			} else {
 				item.Data = itemData
@@ -213,11 +207,11 @@ func main() {
 				item.Status = model.SyncStatus_Modified
 				item.Data.Key = item.Key
 				if err := form.storage.UpdateItem(ctx, zoterogroup, item); err != nil {
-					return errors.Wrapf(err, "cannot update item %v", item.Key)
+					return fmt.Errorf("cannot update item %v: %w", item.Key, err)
 				}
 			}
 
-			form.log.Infof("%v", item)
+			form.log.Info().Msgf("%v", item)
 
 			return nil
 		})

@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"time"
 
-	"emperror.dev/errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 )
@@ -24,7 +25,7 @@ func (s *Storage) itemFromRow(groupId int64, row pgx.Row) (*model.Item, error) {
 		if IsEmptyResult(err) {
 			return nil, nil
 		}
-		return nil, errors.Wrapf(err, "cannot scan row")
+		return nil, fmt.Errorf("cannot scan row: %w", err)
 	}
 	if md5str.Valid {
 		item.MD5 = md5str.String
@@ -37,7 +38,7 @@ func (s *Storage) itemFromRow(groupId int64, row pgx.Row) (*model.Item, error) {
 	item.Library.Type = "group"
 	if datastr.Valid {
 		if err := json.Unmarshal([]byte(datastr.String), &(item.Data)); err != nil {
-			return nil, errors.Wrapf(err, "cannot unmarshal data %s", datastr.String)
+			return nil, fmt.Errorf("cannot unmarshal data %s: %w", datastr.String, err)
 		}
 		if item.Data.Collections == nil {
 			item.Data.Collections = []string{}
@@ -46,11 +47,11 @@ func (s *Storage) itemFromRow(groupId int64, row pgx.Row) (*model.Item, error) {
 		if item.Deleted || item.Status == model.SyncStatus_Incomplete {
 			return nil, nil
 		}
-		return nil, errors.Wrapf(errEmptyItem, "item has no data %v.%v", groupId, item.Key)
+		return nil, fmt.Errorf("item has no data %v.%v: %w", groupId, item.Key, errEmptyItem)
 	}
 	if metastr.Valid {
 		if err := json.Unmarshal([]byte(metastr.String), &(item.Meta)); err != nil {
-			return nil, errors.Wrapf(err, "cannot unmarshal meta %s", metastr.String)
+			return nil, fmt.Errorf("cannot unmarshal meta %s: %w", metastr.String, err)
 		}
 	} else {
 		item.Meta = model.ItemMeta{
@@ -90,7 +91,7 @@ func (s *Storage) CreateItem(ctx context.Context, groupId int64, itemData *model
 	}
 	jsonstr, err := json.Marshal(itemData)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot marshal item data %v", itemData)
+		return nil, fmt.Errorf("cannot marshal item data %v: %w", itemData, err)
 	}
 	oid := sql.NullString{
 		String: oldId,
@@ -111,7 +112,7 @@ func (s *Storage) CreateItem(ctx context.Context, groupId int64, itemData *model
 	if IsUniqueViolation(err, "items_oldid_constraint") {
 		item2, err := s.GetItemByOldid(ctx, groupId, oldId)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot load item %v", oldId)
+			return nil, fmt.Errorf("cannot load item %v: %w", oldId, err)
 		}
 		item.Key = item2.Key
 		item.Data.Key = item.Key
@@ -119,10 +120,10 @@ func (s *Storage) CreateItem(ctx context.Context, groupId int64, itemData *model
 		item.Status = model.SyncStatus_Modified
 		err = s.UpdateItem(ctx, groupId, item)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot update item %v", oldId)
+			return nil, fmt.Errorf("cannot update item %v: %w", oldId, err)
 		}
 	} else if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLInsertItem, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLInsertItem, params, err)
 	}
 
 	return item, nil
@@ -146,7 +147,7 @@ func (s *Storage) CreateEmptyItem(ctx context.Context, groupId int64, itemId str
 	}
 	_, err := s.db.Exec(ctx, SQLInsertEmptyItem, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s: %v", SQLInsertEmptyItem, params)
+		return fmt.Errorf("cannot execute %s: %v: %w", SQLInsertEmptyItem, params, err)
 	}
 	return nil
 }
@@ -166,12 +167,12 @@ func (s *Storage) GetItemVersion(ctx context.Context, groupId int64, itemId stri
 	switch {
 	case IsEmptyResult(err):
 		if err := s.CreateEmptyItem(ctx, groupId, itemId, oldId); err != nil {
-			return 0, model.SyncStatus_Incomplete, errors.Wrapf(err, "cannot create new item")
+			return 0, model.SyncStatus_Incomplete, fmt.Errorf("cannot create new item: %w", err)
 		}
 		version = 0
 		sync = model.SyncStatus_Incomplete
 	case err != nil:
-		return 0, model.SyncStatus_Incomplete, errors.Wrapf(err, "cannot execute %s: %v", SQLGetItemVersion, params)
+		return 0, model.SyncStatus_Incomplete, fmt.Errorf("cannot execute %s: %v: %w", SQLGetItemVersion, params, err)
 	case err == nil:
 		sync = model.SyncStatusId[syncstr]
 	}
@@ -190,7 +191,7 @@ func (s *Storage) GetItemsByKey(ctx context.Context, groupId int64, objectKeys [
 	}
 	rows, err := s.db.Query(ctx, SQLGetItems, params)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLGetItems, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLGetItems, params, err)
 	}
 	defer rows.Close()
 
@@ -206,7 +207,7 @@ func (s *Storage) GetItemsByKey(ctx context.Context, groupId int64, objectKeys [
 				}
 				continue
 			}
-			return nil, errors.Wrapf(err, "cannot scan row")
+			return nil, fmt.Errorf("cannot scan row: %w", err)
 		}
 		if item == nil {
 			continue
@@ -226,7 +227,7 @@ func (s *Storage) GetItemVersions(ctx context.Context, groupId int64, sinceVersi
 	}
 	rows, err := s.db.Query(ctx, SQLGetItemVersions, params)
 	if err != nil {
-		return nil, 0, errors.Wrapf(err, "cannot execute %s: %v", SQLGetItemVersions, params)
+		return nil, 0, fmt.Errorf("cannot execute %s: %v: %w", SQLGetItemVersions, params, err)
 	}
 	defer rows.Close()
 
@@ -236,7 +237,7 @@ func (s *Storage) GetItemVersions(ctx context.Context, groupId int64, sinceVersi
 		var key string
 		var version int64
 		if err := rows.Scan(&key, &version); err != nil {
-			return nil, 0, errors.Wrap(err, "cannot scan row")
+			return nil, 0, fmt.Errorf("cannot scan row: %w", err)
 		}
 		objects[key] = version
 		if version > lastModifiedVersion {
@@ -254,7 +255,7 @@ func (s *Storage) GetItemByKey(ctx context.Context, groupId int64, key string) (
 	}
 	item, err := s.itemFromRow(groupId, s.db.QueryRow(ctx, SQLGetItemByKey, params))
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLGetItemByKey, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLGetItemByKey, params, err)
 	}
 
 	return item, nil
@@ -268,7 +269,7 @@ func (s *Storage) GetItemByOldid(ctx context.Context, groupId int64, oldid strin
 	}
 	item, err := s.itemFromRow(groupId, s.db.QueryRow(ctx, SQLGetItemByOldid, params))
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLGetItemByOldid, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLGetItemByOldid, params, err)
 	}
 
 	return item, nil
@@ -295,11 +296,11 @@ func (s *Storage) UpdateItem(ctx context.Context, groupId int64, item *model.Ite
 
 	data, err := json.Marshal(item.Data)
 	if err != nil {
-		return errors.Wrapf(err, "cannot marshal data %v", item.Data)
+		return fmt.Errorf("cannot marshal data %v: %w", item.Data, err)
 	}
 	meta, err := json.Marshal(item.Meta)
 	if err != nil {
-		return errors.Wrapf(err, "cannot marshal meta %v", item.Meta)
+		return fmt.Errorf("cannot marshal meta %v: %w", item.Meta, err)
 	}
 	var sqlstr string
 	params := pgx.NamedArgs{
@@ -320,7 +321,7 @@ func (s *Storage) UpdateItem(ctx context.Context, groupId int64, item *model.Ite
 	}
 	_, err = s.db.Exec(ctx, sqlstr, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s: %v", sqlstr, params)
+		return fmt.Errorf("cannot execute %s: %v: %w", sqlstr, params, err)
 	}
 	return nil
 }
@@ -333,7 +334,7 @@ func (s *Storage) DeleteItem(ctx context.Context, groupId int64, key string) err
 		"library": groupId,
 	}
 	if _, err := s.db.Exec(ctx, SQLDeleteItem, params); err != nil {
-		return errors.Wrapf(err, "error executing %s: %v", SQLDeleteItem, params)
+		return fmt.Errorf("error executing %s: %v: %w", SQLDeleteItem, params, err)
 	}
 	return nil
 }
@@ -351,7 +352,7 @@ func (s *Storage) DeleteItems(ctx context.Context, groupId int64, keys []string)
 	}
 	tag, err := s.db.Exec(ctx, SQLDeleteItems, params)
 	if err != nil {
-		return 0, errors.Wrapf(err, "error executing %s: %v", SQLDeleteItems, params)
+		return 0, fmt.Errorf("error executing %s: %v: %w", SQLDeleteItems, params, err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -371,14 +372,14 @@ func (s *Storage) GetChildren(ctx context.Context, groupId int64, key string) ([
 		if IsEmptyResult(err) {
 			return []model.Item{}, nil
 		}
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLGetChildren, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLGetChildren, params, err)
 	}
 	defer rows.Close()
 	items := []model.Item{}
 	for rows.Next() {
 		i, err := s.itemFromRow(groupId, rows)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot scan result row")
+			return nil, fmt.Errorf("cannot scan result row: %w", err)
 		}
 		if i == nil {
 			continue
@@ -397,11 +398,11 @@ func (s *Storage) DeleteItemRecursive(ctx context.Context, groupId int64, key st
 	}
 	children, err := s.GetChildren(ctx, groupId, key)
 	if err != nil {
-		return errors.Wrapf(err, "cannot get children of #%v", key)
+		return fmt.Errorf("cannot get children of #%v: %w", key, err)
 	}
 	for _, c := range children {
 		if err := s.DeleteItemRecursive(ctx, groupId, c.Key); err != nil {
-			return errors.Wrapf(err, "cannot delete child #%v of #%v", c.Key, key)
+			return fmt.Errorf("cannot delete child #%v of #%v: %w", c.Key, key, err)
 		}
 	}
 	return s.DeleteItem(ctx, groupId, key)
@@ -446,27 +447,27 @@ func (s *Storage) IterateItemsAll(ctx context.Context, groupId int64, after *tim
 func (s *Storage) iterateItems(ctx context.Context, groupId int64, countSql, sqlstr string, params pgx.NamedArgs, f func(item *model.Item) error) error {
 	var num int64
 	if err := s.db.QueryRow(ctx, countSql, params).Scan(&num); err != nil {
-		return errors.Wrapf(err, "cannot execute %s", countSql)
+		return fmt.Errorf("cannot execute %s: %w", countSql, err)
 	}
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("%v items found", num)
 	}
 	rows, err := s.db.Query(ctx, sqlstr, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s", sqlstr)
+		return fmt.Errorf("cannot execute %s: %w", sqlstr, err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		item, err := s.itemFromRow(groupId, rows)
 		if err != nil {
-			return errors.Wrapf(err, "cannot get item")
+			return fmt.Errorf("cannot get item: %w", err)
 		}
 		if item == nil {
 			continue
 		}
 		if err := f(item); err != nil {
-			return errors.Wrapf(err, "error in callback for %v", item.Key)
+			return fmt.Errorf("error in callback for %v: %w", item.Key, err)
 		}
 	}
 	return nil
@@ -482,7 +483,7 @@ func (s *Storage) GetModifiedItems(ctx context.Context, groupId int64) ([]*model
 	}
 	rows, err := s.db.Query(ctx, SQLGetModifiedItems, params)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLGetModifiedItems, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLGetModifiedItems, params, err)
 	}
 	defer rows.Close()
 
@@ -490,7 +491,7 @@ func (s *Storage) GetModifiedItems(ctx context.Context, groupId int64) ([]*model
 	for rows.Next() {
 		item, err := s.itemFromRow(groupId, rows)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot scan row")
+			return nil, fmt.Errorf("cannot scan row: %w", err)
 		}
 		if item == nil {
 			continue
@@ -506,7 +507,7 @@ func (s *Storage) RefreshItemTypeHier(ctx context.Context) error {
 		s.Logger.Info().Msgf("refreshing materialized view item_type_hier")
 	}
 	if _, err := s.db.Exec(ctx, SQLRefreshItemTypeHier); err != nil {
-		return errors.Wrapf(err, "cannot refresh materialized view item_type_hier - %v", SQLRefreshItemTypeHier)
+		return fmt.Errorf("cannot refresh materialized view item_type_hier - %v: %w", SQLRefreshItemTypeHier, err)
 	}
 	return nil
 }
@@ -526,7 +527,7 @@ func (s *Storage) UpdateItemsGitlabTimestamp(ctx context.Context, groupId int64,
 		sqlstr = SQLUpdateItemsGitlabTimestamp
 	}
 	if _, err := s.db.Exec(ctx, sqlstr, params); err != nil {
-		return errors.Wrapf(err, "cannot execute %v - %v", sqlstr, params)
+		return fmt.Errorf("cannot execute %v - %v: %w", sqlstr, params, err)
 	}
 	return nil
 }

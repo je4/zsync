@@ -3,12 +3,12 @@ package main
 import (
 	"database/sql"
 	"encoding/json/v2"
+	"fmt"
 	"strings"
 	"time"
 
-	"emperror.dev/errors"
+	"github.com/je4/utils/v2/pkg/zLogger"
 	"github.com/je4/zsync/v2/pkg/zotero/storage"
-	"github.com/op/go-logging"
 )
 
 type Value struct {
@@ -37,16 +37,16 @@ type Object struct {
 type Form struct {
 	sourceDB *sql.DB
 	storage  *storage.Storage
-	log      *logging.Logger
+	log      zLogger.ZLogger
 }
 
 func (f *Form) GetTypes() (map[int64]int64, error) {
 	var t2zot = map[int64]int64{}
 	sqlstr := "SELECT typeid, name, zoterogroup FROM upload.`type` WHERE zoterogroup IS NOT NULL ORDER BY typeid ASC"
-	f.log.Infof("query: %s", sqlstr)
+	f.log.Info().Msgf("query: %s", sqlstr)
 	rows, err := f.sourceDB.Query(sqlstr)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute query %s", sqlstr)
+		return nil, fmt.Errorf("cannot execute query %s: %w", sqlstr, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -54,12 +54,12 @@ func (f *Form) GetTypes() (map[int64]int64, error) {
 		var name string
 		var zoterogroup sql.NullInt64
 		if err := rows.Scan(&typeid, &name, &zoterogroup); err != nil {
-			return nil, errors.Wrap(err, "cannot scan content")
+			return nil, fmt.Errorf("cannot scan content: %w", err)
 		}
 		if !zoterogroup.Valid {
 			continue
 		}
-		f.log.Infof("%s[%v] - %v", name, typeid, zoterogroup.Int64)
+		f.log.Info().Msgf("%s[%v] - %v", name, typeid, zoterogroup.Int64)
 		t2zot[typeid] = zoterogroup.Int64
 	}
 	return t2zot, nil
@@ -67,10 +67,10 @@ func (f *Form) GetTypes() (map[int64]int64, error) {
 
 func (f *Form) IterateObjects(typeid, zoterogroup int64, callback func(obj *Object) error) error {
 	sqlstr := "SELECT objectid, status, deleted, modificationdate, modifier FROM upload.object WHERE typeid=?"
-	f.log.Infof("query: %s", sqlstr)
+	f.log.Info().Msgf("query: %s", sqlstr)
 	rows, err := f.sourceDB.Query(sqlstr, typeid)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute query %s", sqlstr)
+		return fmt.Errorf("cannot execute query %s: %w", sqlstr, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -80,7 +80,7 @@ func (f *Form) IterateObjects(typeid, zoterogroup int64, callback func(obj *Obje
 		var modifier sql.NullString
 		var moddate sql.NullString
 		if err := rows.Scan(&obj.Objectid, &obj.Status, &obj.Deleted, &moddate, &modifier); err != nil {
-			return errors.Wrap(err, "cannot scan content")
+			return fmt.Errorf("cannot scan content: %w", err)
 		}
 		if modifier.Valid {
 			obj.Modifier = modifier.String
@@ -91,7 +91,7 @@ func (f *Form) IterateObjects(typeid, zoterogroup int64, callback func(obj *Obje
 		sqlstr2 := "SELECT fieldtype, name, `json` FROM upload.metadata WHERE objectid=?"
 		rows3, err := f.sourceDB.Query(sqlstr2, obj.Objectid)
 		if err != nil {
-			return errors.Wrapf(err, "cannot execute query %s", sqlstr2)
+			return fmt.Errorf("cannot execute query %s: %w", sqlstr2, err)
 		}
 		defer rows3.Close()
 		for rows3.Next() {
@@ -99,12 +99,12 @@ func (f *Form) IterateObjects(typeid, zoterogroup int64, callback func(obj *Obje
 			var name string
 			var jsonstr string
 			if err := rows3.Scan(&fieldtype, &name, &jsonstr); err != nil {
-				return errors.Wrap(err, "cannot scan content")
+				return fmt.Errorf("cannot scan content: %w", err)
 			}
 			name = strings.ToLower(name)
 			var data Value
 			if err := json.Unmarshal([]byte(jsonstr), &data); err != nil {
-				return errors.Wrapf(err, "cannot unmarshal json - %s", jsonstr)
+				return fmt.Errorf("cannot unmarshal json - %s: %w", jsonstr, err)
 			}
 			if _, ok := obj.Metadata[name]; !ok {
 				obj.Metadata[name] = []Value{}
@@ -112,7 +112,7 @@ func (f *Form) IterateObjects(typeid, zoterogroup int64, callback func(obj *Obje
 			obj.Metadata[name] = append(obj.Metadata[name], data)
 		}
 		if err := callback(obj); err != nil {
-			return errors.Wrap(err, "error in callback")
+			return fmt.Errorf("error in callback: %w", err)
 		}
 	}
 	return nil

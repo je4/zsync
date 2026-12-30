@@ -25,7 +25,6 @@ import (
 	"github.com/je4/zsync/v2/pkg/zotero/client"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 	"github.com/je4/zsync/v2/pkg/zotero/storage"
-	"github.com/op/go-logging"
 	"github.com/rs/zerolog"
 )
 
@@ -323,13 +322,13 @@ func TestSyncer_Mock_Cloud_DownloadAndUploadItems(t *testing.T) {
 	contentMD5 := md5.Sum(testContent)
 	contentMD5Hex := hex.EncodeToString(contentMD5[:])
 
-	opLogger := logging.MustGetLogger("test")
+	zlog := zerolog.Nop()
 	tempDir := t.TempDir()
 	fsDir := filepath.Join(tempDir, "storage")
 	if err := os.MkdirAll(fsDir, 0755); err != nil {
 		t.Fatalf("failed to create fsDir: %v", err)
 	}
-	fs, err := filesystem.NewLocalFs(fsDir, opLogger)
+	fs, err := filesystem.NewLocalFs(fsDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create local fs: %v", err)
 	}
@@ -437,7 +436,6 @@ func TestSyncer_Mock_Cloud_DownloadAndUploadItems(t *testing.T) {
 	})
 	defer cleanupHTTP()
 
-	zlog := zerolog.Nop()
 	syncer := NewSyncer(cl, st, fs, &zlog)
 
 	group := &model.Group{
@@ -458,11 +456,11 @@ func TestSyncer_Mock_Cloud_DownloadAndUploadItems(t *testing.T) {
 		t.Errorf("expected lastModifiedVersion 20, got %d", lastModVersion)
 	}
 
-	bucket, err := syncer.GetGroupBucket(groupId)
+	bucket, err := syncer.GetGroupBucket(testCtx, groupId)
 	if err != nil {
 		t.Fatalf("GetGroupBucket failed: %v", err)
 	}
-	exists, err := fs.FileExists(bucket, attachKey)
+	exists, err := fs.FileExists(testCtx, bucket, attachKey)
 	if err != nil || !exists {
 		t.Errorf("expected attachment file %s to exist in fs bucket %s", attachKey, bucket)
 	}
@@ -568,7 +566,7 @@ func TestSyncer_Mock_BackupLocal(t *testing.T) {
 	attachKey := "BACKUPATTACH01"
 	attachContent := []byte("backup binary content")
 
-	opLogger := logging.MustGetLogger("test")
+	zlog := zerolog.Nop()
 	tempDir := t.TempDir()
 	sourceDir := filepath.Join(tempDir, "source")
 	backupDir := filepath.Join(tempDir, "backup")
@@ -579,17 +577,17 @@ func TestSyncer_Mock_BackupLocal(t *testing.T) {
 		t.Fatalf("failed to create backup dir: %v", err)
 	}
 
-	sourceFs, err := filesystem.NewLocalFs(sourceDir, opLogger)
+	sourceFs, err := filesystem.NewLocalFs(sourceDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create source fs: %v", err)
 	}
-	backupFs, err := filesystem.NewLocalFs(backupDir, opLogger)
+	backupFs, err := filesystem.NewLocalFs(backupDir, &zlog)
 	if err != nil {
 		t.Fatalf("failed to create backup fs: %v", err)
 	}
 
 	bucket := fmt.Sprintf("zotero-%d", groupId)
-	if err := sourceFs.FilePut(bucket, attachKey, attachContent, filesystem.FilePutOptions{}); err != nil {
+	if err := sourceFs.FilePut(testCtx, bucket, attachKey, attachContent, filesystem.FilePutOptions{}); err != nil {
 		t.Fatalf("failed to write source attachment: %v", err)
 	}
 
@@ -684,7 +682,6 @@ func TestSyncer_Mock_BackupLocal(t *testing.T) {
 	st, cleanupDB := startMockDatabase(t, script)
 	defer cleanupDB()
 
-	zlog := zerolog.Nop()
 	syncer := NewSyncer(nil, st, sourceFs, &zlog)
 
 	group := &model.Group{
@@ -704,24 +701,24 @@ func TestSyncer_Mock_BackupLocal(t *testing.T) {
 
 	// Verify generated backup files in backupFs (folder is <groupId>/collections, <groupId>/items, <groupId>)
 	collFolder := fmt.Sprintf("%d/collections", groupId)
-	collExists, err := backupFs.FileExists(collFolder, collKey+".json")
+	collExists, err := backupFs.FileExists(testCtx, collFolder, collKey+".json")
 	if err != nil || !collExists {
 		t.Errorf("expected collection backup file %s/%s.json to exist", collFolder, collKey)
 	}
 
 	itemFolder := fmt.Sprintf("%d/items", groupId)
-	itemExists, err := backupFs.FileExists(itemFolder, itemKey+".json")
+	itemExists, err := backupFs.FileExists(testCtx, itemFolder, itemKey+".json")
 	if err != nil || !itemExists {
 		t.Errorf("expected item backup file %s/%s.json to exist", itemFolder, itemKey)
 	}
 
-	binExists, err := backupFs.FileExists(itemFolder, attachKey+".bin")
+	binExists, err := backupFs.FileExists(testCtx, itemFolder, attachKey+".bin")
 	if err != nil || !binExists {
 		t.Errorf("expected binary attachment file %s/%s.bin to exist in backup", itemFolder, attachKey)
 	}
 
 	groupFolder := fmt.Sprintf("%d", groupId)
-	groupExists, err := backupFs.FileExists(groupFolder, "group.json")
+	groupExists, err := backupFs.FileExists(testCtx, groupFolder, "group.json")
 	if err != nil || !groupExists {
 		t.Errorf("expected group backup file %s/group.json to exist", groupFolder)
 	}

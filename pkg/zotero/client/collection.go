@@ -3,13 +3,14 @@ package client
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
-	"emperror.dev/errors"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
-	"gopkg.in/resty.v1"
 )
 
 // GetCollectionVersions fetches a map of collection keys to versions modified
@@ -17,10 +18,10 @@ import (
 // Last-Modified-Version header.
 func (c *Client) GetCollectionVersions(ctx context.Context, groupId int64, sinceVersion int64) (map[string]int64, int64, error) {
 	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
-	return fetchPaginatedMap[string, int64](ctx, c, endpoint, 500, func(req *resty.Request) {
-		req.SetQueryParam("since", strconv.FormatInt(sinceVersion, 10)).
-			SetQueryParam("format", "versions")
-	})
+	q := url.Values{}
+	q.Set("since", strconv.FormatInt(sinceVersion, 10))
+	q.Set("format", "versions")
+	return fetchPaginatedMap[string, int64](ctx, c, endpoint, 500, q)
 }
 
 // GetCollectionsByKey fetches up to 50 collections by key from the specified
@@ -39,41 +40,36 @@ func (c *Client) GetCollectionsByKey(ctx context.Context, groupId int64, objectK
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetQueryParam("collectionKey", strings.Join(objectKeys, ","))
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	q := url.Values{}
+	q.Set("collectionKey", strings.Join(objectKeys, ","))
 
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, 0, errors.Wrapf(err, "cannot get collections from %s", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+		query:   q,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("cannot get collections from %s: %w", endpoint, err)
 	}
-	rawBody := resp.Body()
 	collections := []model.Collection{}
-	if err := json.Unmarshal(rawBody, &collections); err != nil {
-		return nil, 0, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, &collections); err != nil {
+		return nil, 0, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	limv := resp.RawResponse.Header.Get("Last-Modified-Version")
+	limv := resp.header.Get("Last-Modified-Version")
 	lastModifiedVersion, err := strconv.ParseInt(limv, 10, 64)
 	if err != nil {
-		return nil, 0, errors.Wrapf(err, "cannot convert 'Last-Modified-Version' - %v", limv)
+		return nil, 0, fmt.Errorf("cannot convert 'Last-Modified-Version' - %v: %w", limv, err)
 	}
 
-	c.CheckBackoff(resp.Header())
+	c.CheckBackoff(resp.header)
 	result := []model.Collection{}
 	for _, coll := range collections {
 		if strings.ToLower(coll.Library.Type) != "group" {
-			return nil, 0, errors.Errorf("unknown library type %v for collection %v", coll.Library.Type, coll.Key)
+			return nil, 0, fmt.Errorf("unknown library type %v for collection %v", coll.Library.Type, coll.Key)
 		}
 		if coll.Library.Id != groupId {
-			return nil, 0, errors.Errorf("wrong library id %v for collection %v - current Group is %v", coll.Library.Id, coll.Key, groupId)
+			return nil, 0, fmt.Errorf("wrong library id %v for collection %v - current Group is %v", coll.Library.Id, coll.Key, groupId)
 		}
 		result = append(result, coll)
 	}
@@ -88,62 +84,52 @@ func (c *Client) GetCollectionByKey(ctx context.Context, groupId int64, key stri
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json")
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, errors.Wrapf(err, "cannot get collection %s from %s", key, endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot get collection %s from %s: %w", key, endpoint, err)
 	}
-	if resp.StatusCode() == 404 {
+	if resp.status == http.StatusNotFound {
 		return nil, nil
 	}
-	rawBody := resp.Body()
 	coll := &model.Collection{}
-	if err := json.Unmarshal(rawBody, coll); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, coll); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	c.CheckBackoff(resp.Header())
+	c.CheckBackoff(resp.header)
 	return coll, nil
 }
 
 // GetCollectionsQuery queries group collections with arbitrary Zotero API query
-// parameters and returns both the decoded slice and the raw Resty response.
-func (c *Client) GetCollectionsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Collection, *resty.Response, error) {
+// parameters and returns both the decoded slice and the raw HTTP response.
+func (c *Client) GetCollectionsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Collection, *http.Response, error) {
 	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetQueryParams(queryParams)
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = call.Get(endpoint)
-		if err != nil {
-			return nil, nil, errors.Wrapf(err, "cannot get collections from %s", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	q := url.Values{}
+	for k, v := range queryParams {
+		q.Set(k, v)
 	}
-	c.CheckBackoff(resp.Header())
-	rawBody := resp.Body()
+	resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+		query:   q,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot get collections from %s: %w", endpoint, err)
+	}
+	c.CheckBackoff(resp.header)
 	collections := []model.Collection{}
-	if err := json.Unmarshal(rawBody, &collections); err != nil {
-		return nil, resp, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, &collections); err != nil {
+		return nil, resp.raw, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	return collections, resp, nil
+	return collections, resp.raw, nil
 }
 
 // CreateCollections creates one or more collections in the group via POST
@@ -154,30 +140,23 @@ func (c *Client) CreateCollections(ctx context.Context, groupId int64, collectio
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
 
-	req := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetBody(collections)
-
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = req.Post(endpoint)
-		if err != nil {
-			return nil, errors.Wrapf(err, "cannot post collections to %s", endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	resp, err := c.doRequestWithRetry(ctx, http.MethodPost, endpoint, requestOptions{
+		headers:  headers,
+		jsonBody: collections,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot post collections to %s: %w", endpoint, err)
 	}
-	c.CheckBackoff(resp.Header())
-	if resp.StatusCode() >= 400 {
-		return nil, errors.Errorf("create collections failed with status %d: %s", resp.StatusCode(), string(resp.Body()))
+	c.CheckBackoff(resp.header)
+	if resp.status >= 400 {
+		return nil, fmt.Errorf("create collections failed with status %d: %s", resp.status, string(resp.body))
 	}
 
 	result := &model.ItemCollectionCreateResult{}
-	if err := json.Unmarshal(resp.Body(), result); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal create collections result: %s", string(resp.Body()))
+	if err := json.Unmarshal(resp.body, result); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal create collections result: %s: %w", string(resp.body), err)
 	}
 	return result, nil
 }
@@ -196,49 +175,50 @@ func (c *Client) UpdateCollection(ctx context.Context, groupId int64, collection
 		sendData.Key = ""
 	}
 	collections := []model.CollectionData{sendData}
-	req := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetBody(collections)
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
 	if lastModifiedVersion != nil && *lastModifiedVersion > 0 {
-		req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
+		headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
 	}
 
-	var resp *resty.Response
+	var resp *apiResponse
 	var err error
 	for {
-		resp, err = req.Post(endpoint)
+		resp, err = c.doRequest(ctx, http.MethodPost, endpoint, requestOptions{
+			headers:  headers,
+			jsonBody: collections,
+		})
 		if err != nil {
-			return "", errors.Wrapf(err, "update collection %v with %s", collection.Key, endpoint)
+			return "", fmt.Errorf("update collection %v with %s: %w", collection.Key, endpoint, err)
 		}
-		if resp.StatusCode() == 412 && lastModifiedVersion != nil {
-			if lmv, lErr := strconv.ParseInt(resp.Header().Get("Last-Modified-Version"), 10, 64); lErr == nil && lmv > 0 {
+		if resp.status == http.StatusPreconditionFailed && lastModifiedVersion != nil {
+			if lmv, lErr := strconv.ParseInt(resp.header.Get("Last-Modified-Version"), 10, 64); lErr == nil && lmv > 0 {
 				*lastModifiedVersion = lmv
-				req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
+				headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", *lastModifiedVersion))
 				continue
 			}
 		}
-		if !c.CheckRetry(resp.Header()) {
+		if !c.CheckRetry(resp.header) {
 			break
 		}
 	}
-	c.CheckBackoff(resp.Header())
-	if resp.StatusCode() >= 400 {
-		return "", errors.Errorf("update collection failed with status %d: %s", resp.StatusCode(), string(resp.Body()))
+	c.CheckBackoff(resp.header)
+	if resp.status >= 400 {
+		return "", fmt.Errorf("update collection failed with status %d: %s", resp.status, string(resp.body))
 	}
 
 	result := &model.ItemCollectionCreateResult{}
-	if err := json.Unmarshal(resp.Body(), result); err != nil {
-		return "", errors.Wrapf(err, "cannot unmarshal result %s", string(resp.Body()))
+	if err := json.Unmarshal(resp.body, result); err != nil {
+		return "", fmt.Errorf("cannot unmarshal result %s: %w", string(resp.body), err)
 	}
 	if lastModifiedVersion != nil {
-		if h, err := strconv.ParseInt(resp.RawResponse.Header.Get("Last-Modified-Version"), 10, 64); err == nil && h > *lastModifiedVersion {
+		if h, err := strconv.ParseInt(resp.header.Get("Last-Modified-Version"), 10, 64); err == nil && h > *lastModifiedVersion {
 			*lastModifiedVersion = h
 		}
 	}
 	successKey, err := result.CheckSuccess(0)
 	if err != nil {
-		return "", errors.Wrapf(err, "could not update collection #%v.%v", groupId, collection.Key)
+		return "", fmt.Errorf("could not update collection #%v.%v: %w", groupId, collection.Key, err)
 	}
 	return successKey, nil
 }
@@ -250,35 +230,29 @@ func (c *Client) DeleteCollection(ctx context.Context, groupId int64, collection
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: DELETE %s", endpoint)
 	}
-	req := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json")
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
 	if lastModifiedVersion > 0 {
-		req.SetHeader("If-Unmodified-Since-Version", fmt.Sprintf("%v", lastModifiedVersion))
+		headers.Set("If-Unmodified-Since-Version", fmt.Sprintf("%v", lastModifiedVersion))
 	}
 
-	var resp *resty.Response
-	var err error
-	for {
-		resp, err = req.Delete(endpoint)
-		if err != nil {
-			return errors.Wrapf(err, "delete collection %v with %s", collectionKey, endpoint)
-		}
-		if !c.CheckRetry(resp.Header()) {
-			break
-		}
+	resp, err := c.doRequestWithRetry(ctx, http.MethodDelete, endpoint, requestOptions{
+		headers: headers,
+	})
+	if err != nil {
+		return fmt.Errorf("delete collection %v with %s: %w", collectionKey, endpoint, err)
 	}
-	c.CheckBackoff(resp.Header())
-	switch resp.StatusCode() {
-	case 200, 204:
+	c.CheckBackoff(resp.header)
+	switch resp.status {
+	case http.StatusOK, http.StatusNoContent:
 		return nil
-	case 409:
-		return errors.Errorf("delete: Conflict: the target library #%v is locked", groupId)
-	case 412:
-		return errors.Errorf("delete: Precondition failed: The item #%v.%v has changed since retrieval", groupId, collectionKey)
-	case 428:
+	case http.StatusConflict:
+		return fmt.Errorf("delete: Conflict: the target library #%v is locked", groupId)
+	case http.StatusPreconditionFailed:
+		return fmt.Errorf("delete: Precondition failed: The item #%v.%v has changed since retrieval", groupId, collectionKey)
+	case http.StatusPreconditionRequired:
 		return errors.New("delete: Precondition required: If-Unmodified-Since-Version was not provided.")
 	default:
-		return errors.Errorf("delete collection failed with status code %d", resp.StatusCode())
+		return fmt.Errorf("delete collection failed with status code %d", resp.status)
 	}
 }

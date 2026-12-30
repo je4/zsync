@@ -40,7 +40,7 @@ type Config struct {
 	Attachmentfolder     string
 	DB                   Cfg_database `toml:"database"`
 	GroupCacheExpiration string       `toml:"groupcacheexpiration"`
-	Gitlab               Cfg_gitlab   `tomal:"gitlab"`
+	Gitlab               Cfg_gitlab   `toml:"gitlab"`
 	S3                   S3           `toml:"s3"`
 }
 

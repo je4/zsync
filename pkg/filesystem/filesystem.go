@@ -3,6 +3,8 @@
 package filesystem
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,10 +21,15 @@ func (nf *NotFoundError) Error() string {
 	return fmt.Sprintf("file not found: %v", nf.err)
 }
 
-// IsNotFoundError reports whether err is a *NotFoundError.
+// Unwrap returns the underlying error wrapped by NotFoundError.
+func (nf *NotFoundError) Unwrap() error {
+	return nf.err
+}
+
+// IsNotFoundError reports whether err or any error in its chain is a *NotFoundError.
 func IsNotFoundError(err error) bool {
-	_, ok := err.(*NotFoundError)
-	return ok
+	var nf *NotFoundError
+	return errors.As(err, &nf)
 }
 
 // FilePutOptions configures upload and write operations on a FileSystem.
@@ -53,25 +60,25 @@ type FolderCreateOptions struct {
 // as LocalFs, GitFs, and S3Fs.
 type FileSystem interface {
 	// FolderExists reports whether folder (or S3 bucket) exists.
-	FolderExists(folder string) (bool, error)
+	FolderExists(ctx context.Context, folder string) (bool, error)
 	// FolderCreate creates folder (or S3 bucket) with the supplied options.
-	FolderCreate(folder string, opts FolderCreateOptions) error
+	FolderCreate(ctx context.Context, folder string, opts FolderCreateOptions) error
 	// FileExists reports whether name exists inside folder.
-	FileExists(folder, name string) (bool, error)
+	FileExists(ctx context.Context, folder, name string) (bool, error)
 	// FileGet reads and returns the entire contents of folder/name.
-	FileGet(folder, name string, opts FileGetOptions) ([]byte, error)
+	FileGet(ctx context.Context, folder, name string, opts FileGetOptions) ([]byte, error)
 	// FilePut writes data to folder/name, creating the folder if necessary.
-	FilePut(folder, name string, data []byte, opts FilePutOptions) error
+	FilePut(ctx context.Context, folder, name string, data []byte, opts FilePutOptions) error
 	// FileWrite streams size bytes (or until EOF when size is -1) from r to folder/name.
-	FileWrite(folder, name string, r io.Reader, size int64, opts FilePutOptions) error
+	FileWrite(ctx context.Context, folder, name string, r io.Reader, size int64, opts FilePutOptions) error
 	// FileRead streams size bytes (or until EOF when size is -1) from folder/name to w.
-	FileRead(folder, name string, w io.Writer, size int64, opts FileGetOptions) error
+	FileRead(ctx context.Context, folder, name string, w io.Writer, size int64, opts FileGetOptions) error
 	// FileOpenRead opens folder/name for streaming reads. The caller must close the returned reader.
-	FileOpenRead(folder, name string, opts FileGetOptions) (io.ReadCloser, error)
+	FileOpenRead(ctx context.Context, folder, name string, opts FileGetOptions) (io.ReadCloser, error)
 	// FileStat returns os.FileInfo metadata for folder/name.
-	FileStat(folder, name string, opts FileStatOptions) (os.FileInfo, error)
+	FileStat(ctx context.Context, folder, name string, opts FileStatOptions) (os.FileInfo, error)
 	// String returns a human-readable backend location (base path or endpoint URL).
 	String() string
-	// Protocol returns the URI scheme prefix for the backend (e.g., "file://", "s3://...").
+	// Protocol returns the URI scheme prefix for the backend (e.g., "file://", "git://", "s3://...").
 	Protocol() string
 }

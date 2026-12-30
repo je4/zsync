@@ -7,7 +7,6 @@ import (
 	"github.com/je4/zsync/v2/pkg/filesystem"
 	"github.com/je4/zsync/v2/pkg/zotero/client"
 	"github.com/je4/zsync/v2/pkg/zotero/storage"
-	"github.com/op/go-logging"
 	"github.com/rs/zerolog"
 )
 
@@ -15,8 +14,7 @@ func TestSyncerInit(t *testing.T) {
 	logger := zerolog.Nop()
 	cl := &client.Client{}
 	st := &storage.Storage{}
-	opLogger := logging.MustGetLogger("test")
-	localFs, err := filesystem.NewLocalFs(t.TempDir(), opLogger)
+	localFs, err := filesystem.NewLocalFs(t.TempDir(), &logger)
 	if err != nil {
 		t.Fatalf("failed to create local fs: %v", err)
 	}
@@ -26,7 +24,7 @@ func TestSyncerInit(t *testing.T) {
 		t.Fatal("expected non-nil Syncer")
 	}
 
-	bucket, err := syncer.GetGroupBucket(12345)
+	bucket, err := syncer.GetGroupBucket(testCtx, 12345)
 	if err != nil {
 		t.Fatalf("unexpected error getting group bucket: %v", err)
 	}

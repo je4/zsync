@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
-
-	"emperror.dev/errors"
 )
 
 // Library identifies the owning Zotero user or group library of an object.
@@ -50,9 +48,9 @@ func (res *ItemCollectionCreateResult) CheckSuccess(id int64) (string, error) {
 	failed := res.GetFailed()
 	fail, ok := failed[id]
 	if ok {
-		return fail.Key, errors.New(fmt.Sprintf("item %v update/creation failed with [%v]%v", fail.Key, fail.Code, fail.Message))
+		return fail.Key, fmt.Errorf("item %v update/creation failed with [%v]%v", fail.Key, fail.Code, fail.Message)
 	}
-	return "", errors.New(fmt.Sprintf("invalid id %v", id))
+	return "", fmt.Errorf("invalid id %v", id)
 }
 
 // GetSuccess converts the string-keyed Success map to an int64-indexed map.
@@ -119,7 +117,7 @@ func (rl *RelationList) UnmarshalJSON(data []byte) error {
 		}
 	case []any:
 		if len(d) > 0 {
-			return errors.New(fmt.Sprintf("invalid object list for type RelationList - %s", string(data)))
+			return fmt.Errorf("invalid object list for type RelationList - %s", string(data))
 		}
 		*rl = RelationList{}
 	}
@@ -143,12 +141,12 @@ func (irl *ZoteroStringList) UnmarshalJSON(data []byte) error {
 		for _, i2 := range i.([]any) {
 			str, ok := i2.(string)
 			if !ok {
-				return errors.New(fmt.Sprintf("invalid type %v for %v", reflect.TypeOf(i2), i2))
+				return fmt.Errorf("invalid type %v for %v", reflect.TypeOf(i2), i2)
 			}
 			*irl = append(*irl, str)
 		}
 	default:
-		return errors.New(fmt.Sprintf("invalid type %v for %v", reflect.TypeOf(i), string(data)))
+		return fmt.Errorf("invalid type %v for %v", reflect.TypeOf(i), string(data))
 	}
 	return nil
 }
@@ -176,7 +174,7 @@ func (pc *ParentCollection) UnmarshalJSON(data []byte) error {
 	case string:
 		*pc = ParentCollection(v)
 	default:
-		return errors.New(fmt.Sprintf("invalid type %v for %v", reflect.TypeOf(i), string(data)))
+		return fmt.Errorf("invalid type %v for %v", reflect.TypeOf(i), string(data))
 	}
 	return nil
 }

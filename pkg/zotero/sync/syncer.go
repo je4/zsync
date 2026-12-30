@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"emperror.dev/errors"
 	"github.com/je4/utils/v2/pkg/zLogger"
 	"github.com/je4/zsync/v2/pkg/filesystem"
 	"github.com/je4/zsync/v2/pkg/zotero/client"
@@ -42,18 +42,18 @@ func NewSyncer(client *client.Client, storage *storage.Storage, fs filesystem.Fi
 
 // GetGroupBucket returns, and creates when necessary, the attachment bucket
 // belonging to a Zotero group.
-func (s *Syncer) GetGroupBucket(groupId int64) (string, error) {
+func (s *Syncer) GetGroupBucket(ctx context.Context, groupId int64) (string, error) {
 	if s.Fs == nil {
 		return "", errors.New("no filesystem configured")
 	}
 	bucket := fmt.Sprintf("zotero-%v", groupId)
-	found, err := s.Fs.FolderExists(bucket)
+	found, err := s.Fs.FolderExists(ctx, bucket)
 	if err != nil {
-		return "", errors.Wrap(err, "cannot check bucket existence")
+		return "", fmt.Errorf("cannot check bucket existence: %w", err)
 	}
 	if !found {
-		if err := s.Fs.FolderCreate(bucket, filesystem.FolderCreateOptions{}); err != nil {
-			return "", errors.Wrapf(err, "cannot create bucket %s", bucket)
+		if err := s.Fs.FolderCreate(ctx, bucket, filesystem.FolderCreateOptions{}); err != nil {
+			return "", fmt.Errorf("cannot create bucket %s: %w", bucket, err)
 		}
 	}
 	return bucket, nil
@@ -68,27 +68,27 @@ func (s *Syncer) SyncGroup(ctx context.Context, group *model.Group) error {
 
 	_, collectionVersion, err := s.SyncCollections(ctx, group)
 	if err != nil {
-		return errors.Wrapf(err, "cannot sync collections of Group %v", group.Id)
+		return fmt.Errorf("cannot sync collections of Group %v: %w", group.Id, err)
 	}
 
 	_, itemVersion, err := s.UploadItems(ctx, group)
 	if err != nil {
-		return errors.Wrapf(err, "cannot sync items of Group %v", group.Id)
+		return fmt.Errorf("cannot sync items of Group %v: %w", group.Id, err)
 	}
 
 	_, itemVersion, err = s.DownloadItems(ctx, group)
 	if err != nil {
-		return errors.Wrapf(err, "cannot sync items of Group %v", group.Id)
+		return fmt.Errorf("cannot sync items of Group %v: %w", group.Id, err)
 	}
 
 	_, tagVersion, err := s.SyncTags(ctx, group)
 	if err != nil {
-		return errors.Wrapf(err, "cannot sync tags of Group %v", group.Id)
+		return fmt.Errorf("cannot sync tags of Group %v: %w", group.Id, err)
 	}
 
 	_, err = s.SyncDeleted(ctx, group)
 	if err != nil {
-		return errors.Wrapf(err, "cannot sync deleted of Group %v", group.Id)
+		return fmt.Errorf("cannot sync deleted of Group %v: %w", group.Id, err)
 	}
 
 	// change to new version if everything was ok
@@ -107,7 +107,7 @@ func (s *Syncer) SyncGroup(ctx context.Context, group *model.Group) error {
 
 	if group.IsModified && s.Storage != nil {
 		if err := s.Storage.UpdateGroup(ctx, group); err != nil {
-			return errors.Wrapf(err, "cannot update group in storage")
+			return fmt.Errorf("cannot update group in storage: %w", err)
 		}
 	}
 
@@ -165,16 +165,16 @@ func (s *Syncer) syncModifiedCollections(ctx context.Context, group *model.Group
 		var lastModifiedVersion int64 = coll.Version
 		if coll.Deleted {
 			if err := s.Client.DeleteCollection(ctx, group.Id, coll.Key, lastModifiedVersion); err != nil {
-				return 0, errors.Wrapf(err, "error deleting collection %v.%v", group.Id, coll.Key)
+				return 0, fmt.Errorf("error deleting collection %v.%v: %w", group.Id, coll.Key, err)
 			}
 			coll.Status = model.SyncStatus_Synced
 			if err := s.Storage.UpdateCollection(ctx, group.Id, coll); err != nil {
-				return 0, errors.Wrapf(err, "cannot update deleted collection in storage")
+				return 0, fmt.Errorf("cannot update deleted collection in storage: %w", err)
 			}
 		} else {
 			successKey, err := s.Client.UpdateCollection(ctx, group.Id, &coll.Data, &lastModifiedVersion)
 			if err != nil {
-				return 0, errors.Wrapf(err, "error creating/updating collection %v.%v", group.Id, coll.Key)
+				return 0, fmt.Errorf("error creating/updating collection %v.%v: %w", group.Id, coll.Key, err)
 			}
 			coll.Key = successKey
 			coll.Data.Key = successKey
@@ -182,7 +182,7 @@ func (s *Syncer) syncModifiedCollections(ctx context.Context, group *model.Group
 			coll.Data.Version = lastModifiedVersion
 			coll.Status = model.SyncStatus_Synced
 			if err := s.Storage.UpdateCollection(ctx, group.Id, coll); err != nil {
-				return 0, errors.Wrapf(err, "cannot update collection in storage")
+				return 0, fmt.Errorf("cannot update collection in storage: %w", err)
 			}
 		}
 	}
@@ -197,16 +197,16 @@ func (s *Syncer) syncCollections(ctx context.Context, group *model.Group) (int64
 	var counter int64
 	objectList, lastModifiedVersion, err := s.Client.GetCollectionVersions(ctx, group.Id, group.CollectionVersion)
 	if err != nil {
-		return counter, 0, errors.Wrapf(err, "cannot get collection versions")
+		return counter, 0, fmt.Errorf("cannot get collection versions: %w", err)
 	}
 	collectionUpdate := []string{}
 	for collectionid, version := range objectList {
 		oldversion, status, err := s.Storage.GetCollectionVersion(ctx, group.Id, collectionid)
 		if err != nil {
-			return counter, 0, errors.Wrapf(err, "cannot get version of collection %v from database: %v", collectionid, err)
+			return counter, 0, fmt.Errorf("cannot get version of collection %v from database: %w", collectionid, err)
 		}
 		if status != model.SyncStatus_Synced && status != model.SyncStatus_Incomplete {
-			return counter, lastModifiedVersion, errors.Errorf("collection %v not synced. please handle conflict", collectionid)
+			return counter, lastModifiedVersion, fmt.Errorf("collection %v not synced. please handle conflict", collectionid)
 		}
 		if oldversion < version {
 			collectionUpdate = append(collectionUpdate, collectionid)
@@ -215,7 +215,7 @@ func (s *Syncer) syncCollections(ctx context.Context, group *model.Group) (int64
 	for part := range slices.Chunk(collectionUpdate, 50) {
 		collections, _, err := s.Client.GetCollectionsByKey(ctx, group.Id, part)
 		if err != nil {
-			return counter, 0, errors.Wrapf(err, "cannot get collections")
+			return counter, 0, fmt.Errorf("cannot get collections: %w", err)
 		}
 		if s.Logger != nil {
 			s.Logger.Info().Msgf("%v collections", len(collections))
@@ -223,7 +223,7 @@ func (s *Syncer) syncCollections(ctx context.Context, group *model.Group) (int64
 		for _, coll := range collections {
 			coll.Status = model.SyncStatus_Synced
 			if err := s.Storage.UpdateCollection(ctx, group.Id, &coll); err != nil {
-				return counter, 0, errors.Wrapf(err, "cannot update collections")
+				return counter, 0, fmt.Errorf("cannot update collections: %w", err)
 			}
 			counter++
 		}
@@ -246,7 +246,7 @@ func (s *Syncer) UploadItems(ctx context.Context, group *model.Group) (int64, in
 	if group.CanUpload() {
 		_, lmv, err := s.Client.GetItemVersions(ctx, group.Id, 0, false)
 		if err != nil {
-			return 0, 0, errors.Wrapf(err, "cannot get last modified item version")
+			return 0, 0, fmt.Errorf("cannot get last modified item version: %w", err)
 		}
 		lastModifiedVersion = lmv
 		num4, err := s.syncModifiedItems(ctx, group, lastModifiedVersion)
@@ -280,27 +280,27 @@ func (s *Syncer) syncModifiedItems(ctx context.Context, group *model.Group, last
 
 		if item.Deleted {
 			if err := s.Client.DeleteItem(ctx, group.Id, item.Key, lastModifiedVersion); err != nil {
-				return 0, errors.Wrapf(err, "delete item %v failed", item.Key)
+				return 0, fmt.Errorf("delete item %v failed: %w", item.Key, err)
 			}
 			item.Status = model.SyncStatus_Synced
 			if err := s.Storage.UpdateItem(ctx, group.Id, item); err != nil {
-				return 0, errors.Wrapf(err, "cannot update deleted item in storage")
+				return 0, fmt.Errorf("cannot update deleted item in storage: %w", err)
 			}
 			continue
 		}
 
 		// Handle attachment upload if needed
 		if item.Data.ItemType == "attachment" && item.Data.LinkMode == "imported_file" && s.Fs != nil {
-			bucket, err := s.GetGroupBucket(group.Id)
+			bucket, err := s.GetGroupBucket(ctx, group.Id)
 			if err != nil {
-				return 0, errors.Wrap(err, "cannot get group bucket")
+				return 0, fmt.Errorf("cannot get group bucket: %w", err)
 			}
-			fileReader, err := s.Fs.FileOpenRead(bucket, item.Key, filesystem.FileGetOptions{})
+			fileReader, err := s.Fs.FileOpenRead(ctx, bucket, item.Key, filesystem.FileGetOptions{})
 			if err == nil {
 				defer fileReader.Close()
 				data, readErr := io.ReadAll(fileReader)
 				if readErr == nil {
-					fInfo, statErr := s.Fs.FileStat(bucket, item.Key, filesystem.FileStatOptions{})
+					fInfo, statErr := s.Fs.FileStat(ctx, bucket, item.Key, filesystem.FileStatOptions{})
 					var mtime int64
 					if statErr == nil && fInfo != nil {
 						mtime = fInfo.ModTime().UnixNano() / int64(time.Millisecond)
@@ -336,7 +336,7 @@ func (s *Syncer) syncModifiedItems(ctx context.Context, group *model.Group, last
 		item.Data.Version = lastModifiedVersion
 		item.Status = model.SyncStatus_Synced
 		if err := s.Storage.UpdateItem(ctx, group.Id, item); err != nil {
-			return 0, errors.Wrapf(err, "cannot update item in storage")
+			return 0, fmt.Errorf("cannot update item in storage: %w", err)
 		}
 	}
 	return counter, nil
@@ -388,13 +388,13 @@ func (s *Syncer) syncItems(ctx context.Context, group *model.Group, trashed bool
 
 	objectList, lastModifiedVersion, err := s.Client.GetItemVersions(ctx, group.Id, group.ItemVersion, trashed)
 	if err != nil {
-		return counter, 0, errors.Wrapf(err, "cannot get item versions")
+		return counter, 0, fmt.Errorf("cannot get item versions: %w", err)
 	}
 	itemsUpdate := []string{}
 	for itemid, version := range objectList {
 		oldversion, sync, err := s.Storage.GetItemVersion(ctx, group.Id, itemid, "")
 		if err != nil {
-			return counter, 0, errors.Wrapf(err, "cannot get version of item %v from database: %v", itemid, err)
+			return counter, 0, fmt.Errorf("cannot get version of item %v from database: %w", itemid, err)
 		}
 		if sync != model.SyncStatus_Synced && sync != model.SyncStatus_Incomplete {
 			if s.Logger != nil {
@@ -415,7 +415,7 @@ func (s *Syncer) syncItems(ctx context.Context, group *model.Group, trashed bool
 			items, err = s.Client.GetItemsByKey(ctx, group.Id, part)
 		}
 		if err != nil {
-			return counter, 0, errors.Wrapf(err, "cannot get items")
+			return counter, 0, fmt.Errorf("cannot get items: %w", err)
 		}
 		if s.Logger != nil {
 			s.Logger.Info().Msgf("%v items", len(items))
@@ -429,11 +429,11 @@ func (s *Syncer) syncItems(ctx context.Context, group *model.Group, trashed bool
 
 			// Download attachment file if it's an imported_file attachment
 			if item.Data.ItemType == "attachment" && item.Data.LinkMode == "imported_file" && s.Fs != nil {
-				bucket, err := s.GetGroupBucket(group.Id)
+				bucket, err := s.GetGroupBucket(ctx, group.Id)
 				if err == nil {
 					body, contentType, md5str, dlErr := s.Client.DownloadAttachment(ctx, group.Id, item.Key)
 					if dlErr == nil {
-						_ = s.Fs.FilePut(bucket, item.Key, body, filesystem.FilePutOptions{ContentType: contentType})
+						_ = s.Fs.FilePut(ctx, bucket, item.Key, body, filesystem.FilePutOptions{ContentType: contentType})
 						item.MD5 = md5str
 					}
 				}
@@ -465,11 +465,11 @@ func (s *Syncer) SyncTags(ctx context.Context, group *model.Group) (int64, int64
 	var counter int64
 	tagList, lastModifiedVersion, err := s.Client.GetTags(ctx, group.Id, group.Version)
 	if err != nil {
-		return counter, 0, errors.Wrapf(err, "cannot get tag versions")
+		return counter, 0, fmt.Errorf("cannot get tag versions: %w", err)
 	}
 	for _, tag := range tagList {
 		if err := s.Storage.CreateTag(ctx, group.Id, tag); err != nil {
-			return 0, 0, errors.Wrapf(err, "cannot create tag %v", tag.Tag)
+			return 0, 0, fmt.Errorf("cannot create tag %v: %w", tag.Tag, err)
 		}
 		counter++
 	}
@@ -487,25 +487,25 @@ func (s *Syncer) SyncDeleted(ctx context.Context, group *model.Group) (int64, er
 	}
 	deleted, err := s.Client.GetDeleted(ctx, group.Id, group.Version)
 	if err != nil {
-		return 0, errors.Wrapf(err, "cannot get deleted objects")
+		return 0, fmt.Errorf("cannot get deleted objects: %w", err)
 	}
 
 	var numDeleted int64
 	num, err := s.Storage.DeleteItems(ctx, group.Id, deleted.Items)
 	if err != nil {
-		return 0, errors.Wrapf(err, "cannot delete items %v", deleted.Items)
+		return 0, fmt.Errorf("cannot delete items %v: %w", deleted.Items, err)
 	}
 	numDeleted += num
 
 	num, err = s.Storage.DeleteCollections(ctx, group.Id, deleted.Collections)
 	if err != nil {
-		return 0, errors.Wrapf(err, "cannot delete collections %v", deleted.Collections)
+		return 0, fmt.Errorf("cannot delete collections %v: %w", deleted.Collections, err)
 	}
 	numDeleted += num
 
 	num, err = s.Storage.DeleteTags(ctx, group.Id, deleted.Tags)
 	if err != nil {
-		return 0, errors.Wrapf(err, "cannot delete tags %v", deleted.Tags)
+		return 0, fmt.Errorf("cannot delete tags %v: %w", deleted.Tags, err)
 	}
 	numDeleted += num
 
@@ -540,18 +540,18 @@ func (s *Syncer) BackupLocal(ctx context.Context, group *model.Group, backupFs f
 		}
 		b, err := json.Marshal(data, jsontext.WithIndent("  "))
 		if err != nil {
-			return errors.Wrapf(err, "cannot marshal collection backup data %v", data)
+			return fmt.Errorf("cannot marshal collection backup data %v: %w", data, err)
 		}
-		if err := backupFs.FilePut(folder, fname, b, filesystem.FilePutOptions{}); err != nil {
-			return errors.Wrap(err, "cannot write collection backup file")
+		if err := backupFs.FilePut(ctx, folder, fname, b, filesystem.FilePutOptions{}); err != nil {
+			return fmt.Errorf("cannot write collection backup file: %w", err)
 		}
 		return nil
 	}); err != nil {
-		return errors.Wrap(err, "cannot iterate collections for backup")
+		return fmt.Errorf("cannot iterate collections for backup: %w", err)
 	}
 
 	if err := s.Storage.UpdateCollectionsGitlabTimestamp(ctx, groupId, now, group.Gitlab); err != nil {
-		return errors.Wrap(err, "cannot update collections gitlab timestamp")
+		return fmt.Errorf("cannot update collections gitlab timestamp: %w", err)
 	}
 
 	if err := s.Storage.IterateItemsAll(ctx, groupId, group.Gitlab, func(item *model.Item) error {
@@ -573,29 +573,29 @@ func (s *Syncer) BackupLocal(ctx context.Context, group *model.Group, backupFs f
 		}
 		b, err := json.Marshal(data, jsontext.WithIndent("  "))
 		if err != nil {
-			return errors.Wrapf(err, "cannot marshal item backup data %v", data)
+			return fmt.Errorf("cannot marshal item backup data %v: %w", data, err)
 		}
-		if err := backupFs.FilePut(folder, fname, b, filesystem.FilePutOptions{}); err != nil {
-			return errors.Wrap(err, "cannot write item backup file")
+		if err := backupFs.FilePut(ctx, folder, fname, b, filesystem.FilePutOptions{}); err != nil {
+			return fmt.Errorf("cannot write item backup file: %w", err)
 		}
 
 		if strings.ToLower(item.Data.ItemType) == "attachment" && s.Fs != nil {
-			bucket, err := s.GetGroupBucket(groupId)
+			bucket, err := s.GetGroupBucket(ctx, groupId)
 			if err == nil {
-				file, err := s.Fs.FileOpenRead(bucket, item.Key, filesystem.FileGetOptions{})
+				file, err := s.Fs.FileOpenRead(ctx, bucket, item.Key, filesystem.FileGetOptions{})
 				if err == nil {
 					defer file.Close()
-					_ = backupFs.FileWrite(folder, fmt.Sprintf("%v.bin", item.Key), file, -1, filesystem.FilePutOptions{})
+					_ = backupFs.FileWrite(ctx, folder, fmt.Sprintf("%v.bin", item.Key), file, -1, filesystem.FilePutOptions{})
 				}
 			}
 		}
 		return nil
 	}); err != nil {
-		return errors.Wrap(err, "cannot iterate items for backup")
+		return fmt.Errorf("cannot iterate items for backup: %w", err)
 	}
 
 	if err := s.Storage.UpdateItemsGitlabTimestamp(ctx, groupId, now, group.Gitlab); err != nil {
-		return errors.Wrap(err, "cannot update items gitlab timestamp")
+		return fmt.Errorf("cannot update items gitlab timestamp: %w", err)
 	}
 
 	// Backup Group itself
@@ -616,14 +616,14 @@ func (s *Syncer) BackupLocal(ctx context.Context, group *model.Group, backupFs f
 	}
 	b, err := json.Marshal(groupData, jsontext.WithIndent("  "))
 	if err != nil {
-		return errors.Wrapf(err, "cannot marshal group backup data %v", groupData)
+		return fmt.Errorf("cannot marshal group backup data %v: %w", groupData, err)
 	}
-	if err := backupFs.FilePut(groupFolder, fname, b, filesystem.FilePutOptions{}); err != nil {
-		return errors.Wrap(err, "cannot write group backup file")
+	if err := backupFs.FilePut(ctx, groupFolder, fname, b, filesystem.FilePutOptions{}); err != nil {
+		return fmt.Errorf("cannot write group backup file: %w", err)
 	}
 
 	if err := s.Storage.UpdateGroupGitlabTimestamp(ctx, groupId, now); err != nil {
-		return errors.Wrap(err, "cannot update group gitlab timestamp")
+		return fmt.Errorf("cannot update group gitlab timestamp: %w", err)
 	}
 
 	return nil

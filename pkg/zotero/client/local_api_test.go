@@ -219,12 +219,12 @@ func TestLocalApi_ReadAPITESTItems(t *testing.T) {
 		t.Fatal("expected non-nil items slice")
 	}
 
-	apiVersion := resp.Header().Get("Zotero-API-Version")
+	apiVersion := resp.Header.Get("Zotero-API-Version")
 	if apiVersion != "3" {
 		t.Errorf("expected Zotero-API-Version '3', got '%s'", apiVersion)
 	}
 
-	totalResultsStr := resp.Header().Get("Total-Results")
+	totalResultsStr := resp.Header.Get("Total-Results")
 	if totalResultsStr == "" {
 		t.Error("expected Total-Results header in response")
 	}
@@ -241,12 +241,12 @@ func TestLocalApi_ReadAPITESTCollections(t *testing.T) {
 		t.Fatal("expected non-nil collections slice")
 	}
 
-	apiVersion := resp.Header().Get("Zotero-API-Version")
+	apiVersion := resp.Header.Get("Zotero-API-Version")
 	if apiVersion != "3" {
 		t.Errorf("expected Zotero-API-Version '3', got '%s'", apiVersion)
 	}
 
-	totalResultsStr := resp.Header().Get("Total-Results")
+	totalResultsStr := resp.Header.Get("Total-Results")
 	if totalResultsStr == "" {
 		t.Error("expected Total-Results header in response")
 	}
@@ -277,11 +277,11 @@ func TestLocalApi_PaginationAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to query items with pagination: %v", err)
 	}
-	if resp.StatusCode() != http.StatusOK {
-		t.Errorf("expected status 200, got %d", resp.StatusCode())
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected status 200, got %d", resp.StatusCode)
 	}
 
-	totalResults := resp.Header().Get("Total-Results")
+	totalResults := resp.Header.Get("Total-Results")
 	if totalResults == "" {
 		t.Error("expected Total-Results header for paginated query")
 	}
@@ -323,7 +323,7 @@ func TestLocalApi_CreateAndRetainItems(t *testing.T) {
 	_, vResp, vErr := zot.GetItemsQuery(testCtx, group.Id, map[string]string{"limit": "1"})
 	var lastModifiedVersion int64 = 0
 	if vErr == nil && vResp != nil {
-		if lmv, err := strconv.ParseInt(vResp.Header().Get("Last-Modified-Version"), 10, 64); err == nil {
+		if lmv, err := strconv.ParseInt(vResp.Header.Get("Last-Modified-Version"), 10, 64); err == nil {
 			lastModifiedVersion = lmv
 		}
 	}
@@ -407,7 +407,7 @@ func TestLocalApi_CreateAndRetainCollections(t *testing.T) {
 	_, vResp, vErr := zot.GetCollectionsQuery(testCtx, group.Id, map[string]string{"limit": "1"})
 	var lastModifiedVersion int64 = 0
 	if vErr == nil && vResp != nil {
-		if lmv, err := strconv.ParseInt(vResp.Header().Get("Last-Modified-Version"), 10, 64); err == nil {
+		if lmv, err := strconv.ParseInt(vResp.Header.Get("Last-Modified-Version"), 10, 64); err == nil {
 			lastModifiedVersion = lmv
 		}
 	}
@@ -485,7 +485,7 @@ func TestLocalApi_VerifyRetainedData(t *testing.T) {
 		t.Fatal("expected non-nil items list during retention verification")
 	}
 
-	totalResultsStr := resp.Header().Get("Total-Results")
+	totalResultsStr := resp.Header.Get("Total-Results")
 	totalResults, _ := strconv.ParseInt(totalResultsStr, 10, 64)
 	t.Logf("Verification: APITEST group contains %d items (Total-Results: %d, Page Count: %d)", totalResults, totalResults, len(items))
 
@@ -500,7 +500,7 @@ func TestLocalApi_VerifyRetainedData(t *testing.T) {
 		t.Fatal("expected non-nil collections list during retention verification")
 	}
 
-	totalCollsStr := collResp.Header().Get("Total-Results")
+	totalCollsStr := collResp.Header.Get("Total-Results")
 	totalColls, _ := strconv.ParseInt(totalCollsStr, 10, 64)
 	t.Logf("Verification: APITEST group contains %d collections (Total-Results: %d, Page Count: %d)", totalColls, totalColls, len(colls))
 

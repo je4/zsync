@@ -1,19 +1,21 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"emperror.dev/errors"
 	"github.com/je4/utils/v2/pkg/zLogger"
 	"github.com/je4/zsync/v2/info"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
-	"gopkg.in/resty.v1"
 )
 
 // Client accesses Zotero's Web API or a compatible local Zotero endpoint.
@@ -23,9 +25,24 @@ type Client struct {
 	baseUrl    *url.URL
 	apiKey     string
 	ServerId   string
-	client     *resty.Client
+	httpClient *http.Client
 	Logger     zLogger.ZLogger
 	CurrentKey *model.ApiKey
+}
+
+type requestOptions struct {
+	query    url.Values
+	headers  http.Header
+	jsonBody any
+	formData url.Values
+	rawBody  []byte
+}
+
+type apiResponse struct {
+	raw    *http.Response
+	status int
+	header http.Header
+	body   []byte
 }
 
 // NewClient parses endpoint, initializes the HTTP client, and optionally loads
@@ -33,7 +50,7 @@ type Client struct {
 func NewClient(ctx context.Context, endpoint string, apiKey string, logger zLogger.ZLogger) (*Client, error) {
 	burl, err := url.Parse(endpoint)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot parse url %s", endpoint)
+		return nil, fmt.Errorf("cannot parse url %s: %w", endpoint, err)
 	}
 
 	c := &Client{
@@ -43,7 +60,7 @@ func NewClient(ctx context.Context, endpoint string, apiKey string, logger zLogg
 	}
 
 	if err := c.Init(ctx); err != nil {
-		return nil, errors.Wrap(err, "cannot init client")
+		return nil, fmt.Errorf("cannot init client: %w", err)
 	}
 
 	return c, nil
@@ -52,16 +69,14 @@ func NewClient(ctx context.Context, endpoint string, apiKey string, logger zLogg
 // Init configures the underlying HTTP client and discovers the server/key
 // metadata needed for subsequent requests.
 func (c *Client) Init(ctx context.Context) (err error) {
-	c.client = resty.New()
-	c.client.SetHostURL(c.baseUrl.String())
-	c.client.SetHeader("User-Agent", info.GetUserAgent())
-	if c.apiKey != "" {
-		c.client.SetAuthToken(c.apiKey)
-		c.client.SetHeader("Zotero-API-Key", c.apiKey)
+	c.httpClient = &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("stopped after 3 redirects")
+			}
+			return nil
+		},
 	}
-	c.client.SetHeader("Zotero-API-Version", "3")
-	c.client.SetContentLength(true)
-	c.client.SetRedirectPolicy(resty.FlexibleRedirectPolicy(3))
 	if c.apiKey != "" {
 		c.CurrentKey, err = c.getCurrentKey(ctx)
 		if err != nil {
@@ -100,27 +115,14 @@ func (c *Client) GetApiKey() string {
 	return c.apiKey
 }
 
-// SetApiKey updates the API key used on subsequent requests, setting or removing
-// the Authorization and Zotero-API-Key headers on the underlying HTTP client.
+// SetApiKey updates the API key used on subsequent requests.
 func (c *Client) SetApiKey(apiKey string) {
 	c.apiKey = apiKey
-	if c.client != nil {
-		if apiKey != "" {
-			c.client.SetAuthToken(apiKey)
-			c.client.SetHeader("Zotero-API-Key", apiKey)
-		} else {
-			c.client.Header.Del("Zotero-API-Key")
-		}
-	}
 }
 
-// SetServerId stores the Zotero-Server-ID header value and configures it on
-// the underlying HTTP client for subsequent requests.
+// SetServerId stores the Zotero-Server-ID header value used on subsequent requests.
 func (c *Client) SetServerId(serverId string) {
 	c.ServerId = serverId
-	if c.client != nil && serverId != "" {
-		c.client.SetHeader("Zotero-Server-ID", serverId)
-	}
 }
 
 // GetServerId returns the detected or configured Zotero server identifier.
@@ -138,25 +140,142 @@ func (c *Client) SetCurrentKey(key *model.ApiKey) {
 	c.CurrentKey = key
 }
 
-// GetResty exposes the underlying Resty HTTP client for advanced configuration
+// GetHTTPClient exposes the underlying *http.Client for advanced configuration
 // or custom requests.
-func (c *Client) GetResty() *resty.Client {
-	return c.client
+func (c *Client) GetHTTPClient() *http.Client {
+	return c.httpClient
+}
+
+func (c *Client) buildURL(endpoint string, query url.Values) (string, error) {
+	base := strings.TrimRight(c.baseUrl.String(), "/")
+	var raw string
+	if endpoint == "" {
+		raw = c.baseUrl.String()
+	} else if strings.HasPrefix(endpoint, "http://") || strings.HasPrefix(endpoint, "https://") {
+		raw = endpoint
+	} else {
+		if !strings.HasPrefix(endpoint, "/") {
+			endpoint = "/" + endpoint
+		}
+		raw = base + endpoint
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if len(query) > 0 {
+		q := u.Query()
+		for k, vals := range query {
+			for _, v := range vals {
+				q.Set(k, v)
+			}
+		}
+		u.RawQuery = q.Encode()
+	}
+	return u.String(), nil
+}
+
+func (c *Client) doRequest(ctx context.Context, method, endpoint string, opts requestOptions) (*apiResponse, error) {
+	targetURL, err := c.buildURL(endpoint, opts.query)
+	if err != nil {
+		return nil, fmt.Errorf("cannot build request url for %s: %w", endpoint, err)
+	}
+
+	var bodyBytes []byte
+	var contentType string
+	switch {
+	case opts.jsonBody != nil:
+		bodyBytes, err = json.Marshal(opts.jsonBody)
+		if err != nil {
+			return nil, fmt.Errorf("cannot marshal request body for %s: %w", endpoint, err)
+		}
+		contentType = "application/json"
+	case opts.formData != nil:
+		bodyBytes = []byte(opts.formData.Encode())
+		contentType = "application/x-www-form-urlencoded"
+	case len(opts.rawBody) > 0:
+		bodyBytes = opts.rawBody
+	}
+
+	var bodyReader io.Reader
+	if bodyBytes != nil {
+		bodyReader = bytes.NewReader(bodyBytes)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("cannot create request for %s: %w", endpoint, err)
+	}
+	if bodyBytes != nil {
+		req.ContentLength = int64(len(bodyBytes))
+	}
+	req.Header.Set("User-Agent", info.GetUserAgent())
+	req.Header.Set("Zotero-API-Version", "3")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+		req.Header.Set("Zotero-API-Key", c.apiKey)
+	}
+	if c.ServerId != "" {
+		req.Header.Set("Zotero-Server-ID", c.ServerId)
+	}
+	for k, vals := range opts.headers {
+		req.Header.Del(k)
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+
+	httpClient := c.httpClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read response body from %s: %w", endpoint, err)
+	}
+
+	return &apiResponse{
+		raw:    resp,
+		status: resp.StatusCode,
+		header: resp.Header,
+		body:   respBody,
+	}, nil
+}
+
+func (c *Client) doRequestWithRetry(ctx context.Context, method, endpoint string, opts requestOptions) (*apiResponse, error) {
+	for {
+		resp, err := c.doRequest(ctx, method, endpoint, opts)
+		if err != nil {
+			return nil, err
+		}
+		if !c.CheckRetry(resp.header) {
+			return resp, nil
+		}
+	}
 }
 
 // DetectServerId obtains and stores Zotero's server identifier from response
 // headers.
 func (c *Client) DetectServerId(ctx context.Context) (string, error) {
-	resp, err := c.client.R().SetContext(ctx).Get("/")
-	if err != nil || resp.Header().Get("Zotero-Server-ID") == "" {
-		resp, err = c.client.R().SetContext(ctx).Get("")
+	resp, err := c.doRequest(ctx, http.MethodGet, "/", requestOptions{})
+	if err != nil || resp.header.Get("Zotero-Server-ID") == "" {
+		resp, err = c.doRequest(ctx, http.MethodGet, "", requestOptions{})
 	}
 	if err != nil {
-		return "", errors.Wrap(err, "cannot detect server id")
+		return "", fmt.Errorf("cannot detect server id: %w", err)
 	}
-	serverId := resp.Header().Get("Zotero-Server-ID")
+	serverId := resp.header.Get("Zotero-Server-ID")
 	if serverId == "" {
-		serverId = resp.Header().Get("zotero-server-id")
+		serverId = resp.header.Get("zotero-server-id")
 	}
 	if serverId != "" {
 		c.SetServerId(serverId)
@@ -190,47 +309,48 @@ func (c *Client) AuthorizeLocal(ctx context.Context, appName string) (string, er
 			c.Logger.Info().Msgf("local auth call: POST %s (app: %s, serverId: %s)", endpoint, appName, c.ServerId)
 		}
 
-		req := c.client.R().
-			SetContext(ctx).
-			SetHeader("Accept", "application/json").
-			SetHeader("Content-Type", "application/json").
-			SetBody(map[string]any{
+		headers := http.Header{}
+		headers.Set("Accept", "application/json")
+		headers.Set("Content-Type", "application/json")
+		if c.ServerId != "" {
+			headers.Set("Zotero-Server-ID", c.ServerId)
+		}
+
+		resp, err := c.doRequest(ctx, http.MethodPost, endpoint, requestOptions{
+			headers: headers,
+			jsonBody: map[string]any{
 				"appName":     appName,
 				"application": appName,
 				"library":     "1",
 				"files":       "1",
 				"notes":       "1",
 				"write":       "1",
-			})
-		if c.ServerId != "" {
-			req.SetHeader("Zotero-Server-ID", c.ServerId)
-		}
-
-		resp, err := req.Post(endpoint)
+			},
+		})
 		if err != nil {
 			if c.Logger != nil {
 				c.Logger.Warn().Msgf("local auth request failed at %s: %v", endpoint, err)
 			}
-			lastErr = errors.Wrapf(err, "failed to post to %s", endpoint)
+			lastErr = fmt.Errorf("failed to post to %s: %w", endpoint, err)
 			continue
 		}
 		if c.Logger != nil {
-			c.Logger.Debug().Msgf("local auth response status for %s: %d", endpoint, resp.StatusCode())
+			c.Logger.Debug().Msgf("local auth response status for %s: %d", endpoint, resp.status)
 		}
-		if resp.StatusCode() == 404 {
-			lastErr = errors.Errorf("local authorization endpoint %s returned 404: %s", endpoint, resp.String())
+		if resp.status == http.StatusNotFound {
+			lastErr = fmt.Errorf("local authorization endpoint %s returned 404: %s", endpoint, string(resp.body))
 			continue
 		}
-		if resp.StatusCode() != 200 {
+		if resp.status != http.StatusOK {
 			if c.Logger != nil {
-				c.Logger.Warn().Msgf("local auth rejected with HTTP %d at %s: %s", resp.StatusCode(), endpoint, resp.String())
+				c.Logger.Warn().Msgf("local auth rejected with HTTP %d at %s: %s", resp.status, endpoint, string(resp.body))
 			}
-			return "", errors.Errorf("local authorization failed at %s with status %d: %s", endpoint, resp.StatusCode(), resp.String())
+			return "", fmt.Errorf("local authorization failed at %s with status %d: %s", endpoint, resp.status, string(resp.body))
 		}
 
 		var authResp model.LocalAuthResponse
-		if err := json.Unmarshal(resp.Body(), &authResp); err != nil {
-			return "", errors.Wrapf(err, "cannot unmarshal local auth response from %s: %s", endpoint, string(resp.Body()))
+		if err := json.Unmarshal(resp.body, &authResp); err != nil {
+			return "", fmt.Errorf("cannot unmarshal local auth response from %s: %s: %w", endpoint, string(resp.body), err)
 		}
 
 		if authResp.Key != "" {
@@ -255,20 +375,20 @@ func (c *Client) getCurrentKey(ctx context.Context) (*model.ApiKey, error) {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	resp, err := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		Get(endpoint)
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+	})
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot get current key from %s", endpoint)
+		return nil, fmt.Errorf("cannot get current key from %s: %w", endpoint, err)
 	}
-	if resp.StatusCode() != 200 {
-		return nil, errors.Errorf("failed to get current key from %s: status %d (%s)", endpoint, resp.StatusCode(), resp.String())
+	if resp.status != http.StatusOK {
+		return nil, fmt.Errorf("failed to get current key from %s: status %d (%s)", endpoint, resp.status, string(resp.body))
 	}
-	rawBody := resp.Body()
 	key := &model.ApiKey{}
-	if err := json.Unmarshal(rawBody, key); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, key); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
 	return key, nil
 }

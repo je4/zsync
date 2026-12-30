@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strconv"
 
-	"emperror.dev/errors"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 )
 
@@ -18,27 +19,28 @@ func (c *Client) GetDeleted(ctx context.Context, groupId int64, sinceVersion int
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
 
-	call := c.client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetQueryParam("since", strconv.FormatInt(sinceVersion, 10))
-
-	resp, err := call.Get(endpoint)
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	q := url.Values{}
+	q.Set("since", strconv.FormatInt(sinceVersion, 10))
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, requestOptions{
+		headers: headers,
+		query:   q,
+	})
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot get deleted from %s", endpoint)
+		return nil, fmt.Errorf("cannot get deleted from %s: %w", endpoint, err)
 	}
-	if resp.StatusCode() == 404 {
+	if resp.status == http.StatusNotFound {
 		return emptyDelete(), nil
 	}
-	if resp.StatusCode() >= 400 {
-		return nil, errors.Errorf("failed to get deleted from %s with status %d: %s", endpoint, resp.StatusCode(), string(resp.Body()))
+	if resp.status >= 400 {
+		return nil, fmt.Errorf("failed to get deleted from %s with status %d: %s", endpoint, resp.status, string(resp.body))
 	}
-	rawBody := resp.Body()
 	del := emptyDelete()
-	if err := json.Unmarshal(rawBody, del); err != nil {
-		return nil, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
+	if err := json.Unmarshal(resp.body, del); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
 	}
-	c.CheckBackoff(resp.Header())
+	c.CheckBackoff(resp.header)
 
 	return del, nil
 }

@@ -16,7 +16,7 @@ func (handlers *Handlers) makeItemCreateHandler() http.HandlerFunc {
 		// get groups object from cache
 		group, err := handlers.groupFromVars(ctx, vars)
 		if err != nil {
-			handlers.logger.Errorf("no group: %v", err)
+			handlers.logger.Error().Msgf("no group: %v", err)
 			respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("no group: %v", err))
 			return
 		}
@@ -27,7 +27,7 @@ func (handlers *Handlers) makeItemCreateHandler() http.HandlerFunc {
 
 		var itemData model.ItemGeneric
 		if err := json.UnmarshalRead(r.Body, &itemData); err != nil {
-			handlers.logger.Errorf("cannot decode json: %v", err)
+			handlers.logger.Error().Msgf("cannot decode json: %v", err)
 			respondWithError(w, http.StatusUnprocessableEntity, fmt.Sprintf("cannot decode json: %v", err))
 			return
 		}
@@ -41,7 +41,7 @@ func (handlers *Handlers) makeItemCreateHandler() http.HandlerFunc {
 		}
 		item, err := handlers.storage.CreateItem(ctx, group.Id, &itemData, &itemMeta, oldid)
 		if err != nil {
-			handlers.logger.Errorf("error storing new item: %v", err)
+			handlers.logger.Error().Msgf("error storing new item: %v", err)
 			respondWithError(w, http.StatusUnprocessableEntity, fmt.Sprintf("error storing new item: %v", err))
 			return
 		}

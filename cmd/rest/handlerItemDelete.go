@@ -15,7 +15,7 @@ func (handlers *Handlers) makeItemDeleteHandler() http.HandlerFunc {
 		// get groups object from cache
 		group, err := handlers.groupFromVars(ctx, vars)
 		if err != nil {
-			handlers.logger.Errorf("no group: %v", err)
+			handlers.logger.Error().Msgf("no group: %v", err)
 			respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("no group: %v", err))
 			return
 		}
@@ -28,7 +28,7 @@ func (handlers *Handlers) makeItemDeleteHandler() http.HandlerFunc {
 			key = ""
 		}
 		if key == "" && oldid == "" {
-			handlers.logger.Errorf("no key or oldid")
+			handlers.logger.Error().Msgf("no key or oldid")
 			respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("no key or oldid"))
 			return
 		}
@@ -40,7 +40,7 @@ func (handlers *Handlers) makeItemDeleteHandler() http.HandlerFunc {
 			item, err = handlers.storage.GetItemByOldid(ctx, group.Id, oldid)
 		}
 		if err != nil {
-			handlers.logger.Errorf("cannot get item %v.%v%v: %v", group.Id, key, oldid, err)
+			handlers.logger.Error().Msgf("cannot get item %v.%v%v: %v", group.Id, key, oldid, err)
 			respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("cannot get item %v.%v%v: %v", group.Id, key, oldid, err))
 			return
 		}
@@ -54,7 +54,7 @@ func (handlers *Handlers) makeItemDeleteHandler() http.HandlerFunc {
 		}
 
 		if err := handlers.storage.DeleteItemRecursive(ctx, group.Id, item.Key); err != nil {
-			handlers.logger.Errorf("cannot delete item %v.%v %v: %v", group.Id, item.Key, oldid, err)
+			handlers.logger.Error().Msgf("cannot delete item %v.%v %v: %v", group.Id, item.Key, oldid, err)
 			respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("cannot delete item %v.%v %v: %v", group.Id, item.Key, oldid, err))
 			return
 		}

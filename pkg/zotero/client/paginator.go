@@ -3,12 +3,78 @@ package client
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/url"
 	"strconv"
-
-	"emperror.dev/errors"
-	"gopkg.in/resty.v1"
 )
+
+// fetchPaginated executes a paginated GET loop and invokes merge for each decoded
+// page, returning the updated Last-Modified-Version header value.
+func fetchPaginated[Page any](
+	ctx context.Context,
+	c *Client,
+	endpoint string,
+	limit int64,
+	query url.Values,
+	merge func(page Page, pageStart, pageLimit, totalResult int64, hasTotal bool) (done bool),
+) (int64, error) {
+	var lastModifiedVersion int64
+	var start int64
+
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+
+	for {
+		if c.Logger != nil {
+			c.Logger.Info().Msgf("rest call: %s [%v, %v]", endpoint, start, limit)
+		}
+
+		q := url.Values{}
+		maps.Copy(q, query)
+		q.Set("limit", strconv.FormatInt(limit, 10))
+		q.Set("start", strconv.FormatInt(start, 10))
+
+		resp, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, requestOptions{
+			headers: headers,
+			query:   q,
+		})
+		if err != nil {
+			return 0, fmt.Errorf("cannot get data from %s: %w", endpoint, err)
+		}
+
+		var page Page
+		if err := json.Unmarshal(resp.body, &page); err != nil {
+			return 0, fmt.Errorf("cannot unmarshal %s: %w", string(resp.body), err)
+		}
+
+		var totalResult int64
+		var hasTotal bool
+		if resp.header != nil {
+			if limv := resp.header.Get("Last-Modified-Version"); limv != "" {
+				if h, err := strconv.ParseInt(limv, 10, 64); err == nil && h > lastModifiedVersion {
+					lastModifiedVersion = h
+				}
+			}
+			if totalResultStr := resp.header.Get("Total-Results"); totalResultStr != "" {
+				if tr, err := strconv.ParseInt(totalResultStr, 10, 64); err == nil {
+					totalResult = tr
+					hasTotal = true
+				}
+			}
+		}
+
+		done := merge(page, start, limit, totalResult, hasTotal)
+		c.CheckBackoff(resp.header)
+		if done {
+			break
+		}
+		start += limit
+	}
+
+	return lastModifiedVersion, nil
+}
 
 // fetchPaginatedSlices retrieves paginated JSON items as a slice of type T.
 func fetchPaginatedSlices[T any](
@@ -16,81 +82,22 @@ func fetchPaginatedSlices[T any](
 	c *Client,
 	endpoint string,
 	limit int64,
-	setupParams func(req *resty.Request),
+	query url.Values,
 ) ([]T, int64, error) {
 	var totalItems []T
-	var lastModifiedVersion int64
-	var start int64 = 0
-
-	for {
-		if c.Logger != nil {
-			c.Logger.Info().Msgf("rest call: %s [%v, %v]", endpoint, start, limit)
-		}
-
-		call := c.client.R().
-			SetContext(ctx).
-			SetHeader("Accept", "application/json").
-			SetQueryParam("limit", strconv.FormatInt(limit, 10)).
-			SetQueryParam("start", strconv.FormatInt(start, 10))
-
-		if setupParams != nil {
-			setupParams(call)
-		}
-
-		var resp *resty.Response
-		var err error
-		for {
-			resp, err = call.Get(endpoint)
-			if err != nil {
-				return nil, 0, errors.Wrapf(err, "cannot get data from %s", endpoint)
-			}
-			if !c.CheckRetry(resp.Header()) {
-				break
-			}
-		}
-
-		rawBody := resp.Body()
-		var pageItems []T
-		if err := json.Unmarshal(rawBody, &pageItems); err != nil {
-			return nil, 0, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
-		}
-
+	lastModifiedVersion, err := fetchPaginated(ctx, c, endpoint, limit, query, func(pageItems []T, _, pageLimit, totalResult int64, hasTotal bool) bool {
 		if len(pageItems) == 0 {
-			c.CheckBackoff(resp.Header())
-			break
+			return true
 		}
-
 		totalItems = append(totalItems, pageItems...)
-
-		if resp.RawResponse != nil && resp.RawResponse.Header != nil {
-			limv := resp.RawResponse.Header.Get("Last-Modified-Version")
-			if limv != "" {
-				h, err := strconv.ParseInt(limv, 10, 64)
-				if err == nil && h > lastModifiedVersion {
-					lastModifiedVersion = h
-				}
-			}
-
-			totalResultStr := resp.RawResponse.Header.Get("Total-Results")
-			if totalResultStr != "" {
-				totalResult, err := strconv.ParseInt(totalResultStr, 10, 64)
-				if err == nil && int64(len(totalItems)) >= totalResult {
-					c.CheckBackoff(resp.Header())
-					break
-				}
-			} else if int64(len(pageItems)) < limit {
-				c.CheckBackoff(resp.Header())
-				break
-			}
-		} else if int64(len(pageItems)) < limit {
-			c.CheckBackoff(resp.Header())
-			break
+		if hasTotal {
+			return int64(len(totalItems)) >= totalResult
 		}
-
-		c.CheckBackoff(resp.Header())
-		start += limit
+		return int64(len(pageItems)) < pageLimit
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-
 	return totalItems, lastModifiedVersion, nil
 }
 
@@ -100,80 +107,18 @@ func fetchPaginatedMap[K comparable, V any](
 	c *Client,
 	endpoint string,
 	limit int64,
-	setupParams func(req *resty.Request),
+	query url.Values,
 ) (map[K]V, int64, error) {
 	totalObjects := make(map[K]V)
-	var lastModifiedVersion int64
-	var start int64 = 0
-
-	for {
-		if c.Logger != nil {
-			c.Logger.Info().Msgf("rest call: %s [%v, %v]", endpoint, start, limit)
-		}
-
-		call := c.client.R().
-			SetContext(ctx).
-			SetHeader("Accept", "application/json").
-			SetQueryParam("limit", strconv.FormatInt(limit, 10)).
-			SetQueryParam("start", strconv.FormatInt(start, 10))
-
-		if setupParams != nil {
-			setupParams(call)
-		}
-
-		var resp *resty.Response
-		var err error
-		for {
-			resp, err = call.Get(endpoint)
-			if err != nil {
-				return nil, 0, errors.Wrapf(err, "cannot get data from %s", endpoint)
-			}
-			if !c.CheckRetry(resp.Header()) {
-				break
-			}
-		}
-
-		rawBody := resp.Body()
-		pageObjects := make(map[K]V)
-		if err := json.Unmarshal(rawBody, &pageObjects); err != nil {
-			return nil, 0, errors.Wrapf(err, "cannot unmarshal %s", string(rawBody))
-		}
-
+	lastModifiedVersion, err := fetchPaginated(ctx, c, endpoint, limit, query, func(pageObjects map[K]V, pageStart, pageLimit, totalResult int64, hasTotal bool) bool {
 		maps.Copy(totalObjects, pageObjects)
-
-		if resp.RawResponse != nil && resp.RawResponse.Header != nil {
-			limv := resp.RawResponse.Header.Get("Last-Modified-Version")
-			if limv != "" {
-				h, err := strconv.ParseInt(limv, 10, 64)
-				if err == nil && h > lastModifiedVersion {
-					lastModifiedVersion = h
-				}
-			}
-
-			totalResultStr := resp.RawResponse.Header.Get("Total-Results")
-			if totalResultStr != "" {
-				totalResult, err := strconv.ParseInt(totalResultStr, 10, 64)
-				if err == nil {
-					if int64(len(totalObjects)) >= totalResult || totalResult <= start+limit {
-						c.CheckBackoff(resp.Header())
-						break
-					}
-				} else if int64(len(pageObjects)) < limit {
-					c.CheckBackoff(resp.Header())
-					break
-				}
-			} else if int64(len(pageObjects)) < limit {
-				c.CheckBackoff(resp.Header())
-				break
-			}
-		} else if int64(len(pageObjects)) < limit {
-			c.CheckBackoff(resp.Header())
-			break
+		if hasTotal {
+			return int64(len(totalObjects)) >= totalResult || totalResult <= pageStart+pageLimit
 		}
-
-		c.CheckBackoff(resp.Header())
-		start += limit
+		return int64(len(pageObjects)) < pageLimit
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-
 	return totalObjects, lastModifiedVersion, nil
 }

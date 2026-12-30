@@ -142,15 +142,12 @@ func TestApiVersionHeaderAndInit(t *testing.T) {
 	defer server.Close()
 
 	logger := zerolog.Nop()
-	c, err := NewClient(testCtx, server.URL, "test-api-key", &logger)
+	_, err := NewClient(testCtx, server.URL, "test-api-key", &logger)
 	if err != nil {
 		t.Fatalf("unexpected error creating client: %v", err)
 	}
 	if receivedVersionHeader != "3" {
 		t.Errorf("expected Zotero-API-Version '3', got '%s'", receivedVersionHeader)
-	}
-	if c.client.Header.Get("Zotero-API-Version") != "3" {
-		t.Errorf("expected client header Zotero-API-Version to be '3', got '%s'", c.client.Header.Get("Zotero-API-Version"))
 	}
 }
 
@@ -170,16 +167,13 @@ func TestUserAgentHeaderAndInit(t *testing.T) {
 	defer server.Close()
 
 	logger := zerolog.Nop()
-	c, err := NewClient(testCtx, server.URL, "test-api-key", &logger)
+	_, err := NewClient(testCtx, server.URL, "test-api-key", &logger)
 	if err != nil {
 		t.Fatalf("unexpected error creating client: %v", err)
 	}
 	expectedUA := info.GetUserAgent()
 	if receivedUserAgentHeader != expectedUA {
 		t.Errorf("expected User-Agent '%s', got '%s'", expectedUA, receivedUserAgentHeader)
-	}
-	if c.client.Header.Get("User-Agent") != expectedUA {
-		t.Errorf("expected client header User-Agent to be '%s', got '%s'", expectedUA, c.client.Header.Get("User-Agent"))
 	}
 }
 

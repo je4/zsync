@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"fmt"
 	"time"
 
-	"emperror.dev/errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/je4/zsync/v2/pkg/zotero/model"
 )
@@ -21,7 +21,7 @@ func (s *Storage) collectionFromRow(groupId int64, row pgx.Row) (*model.Collecti
 		if IsEmptyResult(err) {
 			return nil, nil
 		}
-		return nil, errors.Wrapf(err, "cannot scan row")
+		return nil, fmt.Errorf("cannot scan row: %w", err)
 	}
 	if gitlab.Valid {
 		coll.Gitlab = &gitlab.Time
@@ -29,17 +29,17 @@ func (s *Storage) collectionFromRow(groupId int64, row pgx.Row) (*model.Collecti
 	coll.Status = model.SyncStatusId[sync]
 	if datastr.Valid {
 		if err := json.Unmarshal([]byte(datastr.String), &coll.Data); err != nil {
-			return nil, errors.Wrapf(err, "cannot unmarshal data %s", datastr.String)
+			return nil, fmt.Errorf("cannot unmarshal data %s: %w", datastr.String, err)
 		}
 	} else {
 		if coll.Deleted || coll.Status == model.SyncStatus_Incomplete {
 			return nil, nil
 		}
-		return nil, errors.Errorf("collection has no data %v.%v", groupId, coll.Key)
+		return nil, fmt.Errorf("collection has no data %v.%v", groupId, coll.Key)
 	}
 	if metastr.Valid {
 		if err := json.Unmarshal([]byte(metastr.String), &coll.Meta); err != nil {
-			return nil, errors.Wrapf(err, "cannot unmarshal meta %s", metastr.String)
+			return nil, fmt.Errorf("cannot unmarshal meta %s: %w", metastr.String, err)
 		}
 	}
 	if coll.Data.Name == "" {
@@ -69,7 +69,7 @@ func (s *Storage) CreateCollection(ctx context.Context, groupId int64, collectio
 	}
 	jsonstr, err := json.Marshal(collectionData)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot marshal collection data %v", collectionData)
+		return nil, fmt.Errorf("cannot marshal collection data %v: %w", collectionData, err)
 	}
 	params := pgx.NamedArgs{
 		"key":     coll.Key,
@@ -80,7 +80,7 @@ func (s *Storage) CreateCollection(ctx context.Context, groupId int64, collectio
 	}
 	_, err = s.db.Exec(ctx, SQLInsertCollection, params)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLInsertCollection, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLInsertCollection, params, err)
 	}
 	if err := s.RefreshCollectionNameHier(ctx); err != nil {
 		return nil, err
@@ -95,7 +95,7 @@ func (s *Storage) RefreshCollectionNameHier(ctx context.Context) error {
 		s.Logger.Info().Msgf("refreshing materialized view collection_name_hier")
 	}
 	if _, err := s.db.Exec(ctx, SQLRefreshCollectionNameHier); err != nil {
-		return errors.Wrapf(err, "cannot refresh materialized view collection_name_hier - %v", SQLRefreshCollectionNameHier)
+		return fmt.Errorf("cannot refresh materialized view collection_name_hier - %v: %w", SQLRefreshCollectionNameHier, err)
 	}
 	return nil
 }
@@ -110,7 +110,7 @@ func (s *Storage) CreateEmptyCollection(ctx context.Context, groupId int64, coll
 	}
 	_, err := s.db.Exec(ctx, SQLInsertEmptyCollection, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s: %v", SQLInsertEmptyCollection, params)
+		return fmt.Errorf("cannot execute %s: %v: %w", SQLInsertEmptyCollection, params, err)
 	}
 	return nil
 }
@@ -130,12 +130,12 @@ func (s *Storage) GetCollectionVersion(ctx context.Context, groupId int64, colle
 	switch {
 	case IsEmptyResult(err):
 		if err := s.CreateEmptyCollection(ctx, groupId, collectionId); err != nil {
-			return 0, model.SyncStatus_Incomplete, errors.Wrapf(err, "cannot create new collection")
+			return 0, model.SyncStatus_Incomplete, fmt.Errorf("cannot create new collection: %w", err)
 		}
 		version = 0
 		status = model.SyncStatus_Incomplete
 	case err != nil:
-		return 0, model.SyncStatus_Incomplete, errors.Wrapf(err, "cannot execute %s: %v", SQLGetCollectionVersion, params)
+		return 0, model.SyncStatus_Incomplete, fmt.Errorf("cannot execute %s: %v: %w", SQLGetCollectionVersion, params, err)
 	case err == nil:
 		status = model.SyncStatusId[sync]
 	}
@@ -153,7 +153,7 @@ func (s *Storage) GetCollectionsByKey(ctx context.Context, groupId int64, object
 	}
 	rows, err := s.db.Query(ctx, SQLGetCollections, params)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLGetCollections, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLGetCollections, params, err)
 	}
 	defer rows.Close()
 
@@ -161,7 +161,7 @@ func (s *Storage) GetCollectionsByKey(ctx context.Context, groupId int64, object
 	for rows.Next() {
 		coll, err := s.collectionFromRow(groupId, rows)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot scan row")
+			return nil, fmt.Errorf("cannot scan row: %w", err)
 		}
 		if coll == nil {
 			continue
@@ -180,7 +180,7 @@ func (s *Storage) GetCollectionVersions(ctx context.Context, groupId int64, sinc
 	}
 	rows, err := s.db.Query(ctx, SQLGetCollectionVersions, params)
 	if err != nil {
-		return nil, 0, errors.Wrapf(err, "cannot execute %s: %v", SQLGetCollectionVersions, params)
+		return nil, 0, fmt.Errorf("cannot execute %s: %v: %w", SQLGetCollectionVersions, params, err)
 	}
 	defer rows.Close()
 
@@ -190,7 +190,7 @@ func (s *Storage) GetCollectionVersions(ctx context.Context, groupId int64, sinc
 		var key string
 		var version int64
 		if err := rows.Scan(&key, &version); err != nil {
-			return nil, 0, errors.Wrap(err, "cannot scan row")
+			return nil, 0, fmt.Errorf("cannot scan row: %w", err)
 		}
 		objects[key] = version
 		if version > lastModifiedVersion {
@@ -209,7 +209,7 @@ func (s *Storage) GetCollectionByKey(ctx context.Context, groupId int64, key str
 	}
 	coll, err := s.collectionFromRow(groupId, s.db.QueryRow(ctx, SQLGetCollectionByKey, params))
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot get collection: %v - %v", SQLGetCollectionByKey, params)
+		return nil, fmt.Errorf("cannot get collection: %v - %v: %w", SQLGetCollectionByKey, params, err)
 	}
 
 	return coll, nil
@@ -231,7 +231,7 @@ func (s *Storage) GetCollectionByName(ctx context.Context, groupId int64, name s
 	}
 	coll, err := s.collectionFromRow(groupId, s.db.QueryRow(ctx, sqlstr, params))
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot get collection: %v - %v", sqlstr, params)
+		return nil, fmt.Errorf("cannot get collection: %v - %v: %w", sqlstr, params, err)
 	}
 
 	return coll, nil
@@ -245,11 +245,11 @@ func (s *Storage) UpdateCollection(ctx context.Context, groupId int64, collectio
 	}
 	data, err := json.Marshal(collection.Data)
 	if err != nil {
-		return errors.Wrapf(err, "cannot marshal data %v", collection.Data)
+		return fmt.Errorf("cannot marshal data %v: %w", collection.Data, err)
 	}
 	meta, err := json.Marshal(collection.Meta)
 	if err != nil {
-		return errors.Wrapf(err, "cannot marshal meta %v", collection.Meta)
+		return fmt.Errorf("cannot marshal meta %v: %w", collection.Meta, err)
 	}
 	params := pgx.NamedArgs{
 		"version": collection.Version,
@@ -262,7 +262,7 @@ func (s *Storage) UpdateCollection(ctx context.Context, groupId int64, collectio
 	}
 	_, err = s.db.Exec(ctx, SQLUpdateCollection, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s: %v", SQLUpdateCollection, params)
+		return fmt.Errorf("cannot execute %s: %v: %w", SQLUpdateCollection, params, err)
 	}
 	return nil
 }
@@ -276,7 +276,7 @@ func (s *Storage) DeleteCollection(ctx context.Context, groupId int64, key strin
 		"key":     key,
 	}
 	if _, err := s.db.Exec(ctx, SQLDeleteCollection, params); err != nil {
-		return errors.Wrapf(err, "error executing %s: %v", SQLDeleteCollection, params)
+		return fmt.Errorf("error executing %s: %v: %w", SQLDeleteCollection, params, err)
 	}
 	return nil
 }
@@ -294,7 +294,7 @@ func (s *Storage) DeleteCollections(ctx context.Context, groupId int64, keys []s
 	}
 	tag, err := s.db.Exec(ctx, SQLDeleteCollections, params)
 	if err != nil {
-		return 0, errors.Wrapf(err, "error executing %s: %v", SQLDeleteCollections, params)
+		return 0, fmt.Errorf("error executing %s: %v: %w", SQLDeleteCollections, params, err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -338,27 +338,27 @@ func (s *Storage) IterateCollectionsAll(ctx context.Context, groupId int64, afte
 func (s *Storage) iterateCollections(ctx context.Context, groupId int64, countSql, sqlstr string, params pgx.NamedArgs, f func(coll *model.Collection) error) error {
 	var num int64
 	if err := s.db.QueryRow(ctx, countSql, params).Scan(&num); err != nil {
-		return errors.Wrapf(err, "cannot execute %s", countSql)
+		return fmt.Errorf("cannot execute %s: %w", countSql, err)
 	}
 	if s.Logger != nil {
 		s.Logger.Info().Msgf("%v collections found", num)
 	}
 	rows, err := s.db.Query(ctx, sqlstr, params)
 	if err != nil {
-		return errors.Wrapf(err, "cannot execute %s", sqlstr)
+		return fmt.Errorf("cannot execute %s: %w", sqlstr, err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		coll, err := s.collectionFromRow(groupId, rows)
 		if err != nil {
-			return errors.Wrapf(err, "cannot get collection")
+			return fmt.Errorf("cannot get collection: %w", err)
 		}
 		if coll == nil {
 			continue
 		}
 		if err := f(coll); err != nil {
-			return errors.Wrapf(err, "error in callback for %v", coll.Key)
+			return fmt.Errorf("error in callback for %v: %w", coll.Key, err)
 		}
 	}
 	return nil
@@ -374,7 +374,7 @@ func (s *Storage) GetModifiedCollections(ctx context.Context, groupId int64) ([]
 	}
 	rows, err := s.db.Query(ctx, SQLGetModifiedCollections, params)
 	if err != nil {
-		return nil, errors.Wrapf(err, "cannot execute %s: %v", SQLGetModifiedCollections, params)
+		return nil, fmt.Errorf("cannot execute %s: %v: %w", SQLGetModifiedCollections, params, err)
 	}
 	defer rows.Close()
 
@@ -382,7 +382,7 @@ func (s *Storage) GetModifiedCollections(ctx context.Context, groupId int64) ([]
 	for rows.Next() {
 		coll, err := s.collectionFromRow(groupId, rows)
 		if err != nil {
-			return nil, errors.Wrapf(err, "cannot scan row")
+			return nil, fmt.Errorf("cannot scan row: %w", err)
 		}
 		if coll == nil {
 			continue
@@ -407,7 +407,7 @@ func (s *Storage) UpdateCollectionsGitlabTimestamp(ctx context.Context, groupId 
 		sqlstr = SQLUpdateCollectionsGitlabTimestamp
 	}
 	if _, err := s.db.Exec(ctx, sqlstr, params); err != nil {
-		return errors.Wrapf(err, "cannot execute %v - %v", sqlstr, params)
+		return fmt.Errorf("cannot execute %v - %v: %w", sqlstr, params, err)
 	}
 	return nil
 }

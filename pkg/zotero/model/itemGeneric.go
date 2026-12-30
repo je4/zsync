@@ -2,10 +2,9 @@ package model
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"strconv"
-
-	"emperror.dev/errors"
 )
 
 // NewItemGeneric constructs an empty ItemGeneric validated against the default
@@ -18,7 +17,7 @@ func NewItemGeneric(itemType string) (*ItemGeneric, error) {
 // the supplied ItemTypeValidator.
 func NewItemGenericWithValidator(itemType string, validator *ItemTypeValidator) (*ItemGeneric, error) {
 	if !validator.HasItemType(itemType) {
-		return nil, errors.Errorf("invalid item type: %s", itemType)
+		return nil, fmt.Errorf("invalid item type: %s", itemType)
 	}
 	return &ItemGeneric{
 		ItemType:    itemType,
@@ -41,7 +40,7 @@ func NewItemGenericWithDataValidator(itemType string, data []byte, validator *It
 	}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, item); err != nil {
-			return nil, errors.Wrap(err, "failed to unmarshal item")
+			return nil, fmt.Errorf("failed to unmarshal item: %w", err)
 		}
 	}
 	return item, nil
@@ -104,7 +103,7 @@ func int64Field(ref func(*ItemGeneric) *int64, schemaField bool) genericFieldAcc
 		set: func(item *ItemGeneric, value string) error {
 			parsed, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
-				return errors.Wrapf(err, "invalid integer value %s", value)
+				return fmt.Errorf("invalid integer value %s: %w", value, err)
 			}
 			*ref(item) = parsed
 			return nil
@@ -247,11 +246,11 @@ func (item *ItemGeneric) GetString(field string) string {
 func (item *ItemGeneric) Set(field, val string) error {
 	validator := GetItemTypeValidator()
 	if !validator.HasField(item.ItemType, field) {
-		return errors.Errorf("field %s is not valid for item type %s", field, item.ItemType)
+		return fmt.Errorf("field %s is not valid for item type %s", field, item.ItemType)
 	}
 	if accessor, ok := genericFieldAccessors[field]; ok && accessor.set != nil {
 		if err := accessor.set(item, val); err != nil {
-			return errors.Wrapf(err, "failed to set field %s", field)
+			return fmt.Errorf("failed to set field %s: %w", field, err)
 		}
 		return nil
 	}
@@ -274,7 +273,7 @@ func (item *ItemGeneric) SetFields(fields map[string]string) error {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Combine(errs...)
+	return errors.Join(errs...)
 }
 
 // Delete removes a field from the item.
@@ -327,5 +326,5 @@ func (item *ItemGeneric) ValidateWith(val *ItemTypeValidator) error {
 		}
 	}
 
-	return errors.Combine(errs...)
+	return errors.Join(errs...)
 }
