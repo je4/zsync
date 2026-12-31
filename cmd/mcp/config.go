@@ -152,3 +152,7 @@ func scanDotEnvKey(f *os.File, key string) (string, bool) {
 	}
 	return "", false
 }
+
+func isDetectAPIKey(key string) bool {
+	return strings.EqualFold(strings.TrimSpace(key), "detect")
+}

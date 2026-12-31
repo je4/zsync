@@ -12,6 +12,8 @@ privatekey = ""
 # Zotero API-Endpunkt (Web API oder lokaler Zotero-Endpunkt)
 endpoint = "https://api.zotero.org"
 # API-Key mit passenden Lese-/Schreibrechten (alternativ via ZOTERO_API_KEY)
+# Für den lokalen Zotero-Client (ab Zotero 10) kann "detect" gesetzt werden,
+# um den Key über /local/authorize automatisch anzufordern.
 apikey = ""
 
 # Optional: Standard-Gruppen-ID, damit groupId in Tool-Aufrufen weggelassen werden kann

@@ -862,3 +862,95 @@ func TestLocalZoteroMCPConfig(t *testing.T) {
 		t.Fatalf("expected apikey to remain empty in config (loaded from .env / ZOTERO_API_KEY)")
 	}
 }
+
+func TestInitZoteroClientDetectAPIKey(t *testing.T) {
+	if !isDetectAPIKey("detect") || !isDetectAPIKey(" DETECT ") {
+		t.Fatalf("expected isDetectAPIKey to match case-insensitively with trimming")
+	}
+	if isDetectAPIKey("") || isDetectAPIKey("real-key") {
+		t.Fatalf("expected isDetectAPIKey to return false for empty or real keys")
+	}
+
+	var (
+		gotServerID  string
+		gotAppName   string
+		gotAPIKey    string
+		calledKeys   bool
+		rejectAuth   bool
+		expectedKey  = "local-detected-key-32chars123456"
+		expectedSrv  = "local-srv-123"
+		expectedName = "zotero-mcp-test"
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Zotero-Server-ID", expectedSrv)
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/keys/current", func(w http.ResponseWriter, _ *http.Request) {
+		calledKeys = true
+		http.Error(w, "should not call /keys/current in detect mode", http.StatusNotFound)
+	})
+	mux.HandleFunc("/local/authorize", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if rejectAuth {
+			http.Error(w, "denied", http.StatusForbidden)
+			return
+		}
+		gotServerID = r.Header.Get("Zotero-Server-ID")
+		var body map[string]any
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if v, ok := body["appName"].(string); ok {
+			gotAppName = v
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.MarshalWrite(w, map[string]any{
+			"key":      expectedKey,
+			"remember": true,
+		})
+	})
+	mux.HandleFunc("/users/0/groups", func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey = r.Header.Get("Zotero-API-Key")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.MarshalWrite(w, []model.Group{})
+	})
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	cfg := defaultConfig()
+	cfg.Service = expectedName
+	cfg.Endpoint = srv.URL
+	cfg.Apikey = " DETECT "
+
+	zotClient, err := initZoteroClient(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("initZoteroClient(detect) failed: %v", err)
+	}
+	if calledKeys {
+		t.Fatalf("expected /keys/current not to be called when apikey is detect")
+	}
+	if gotServerID != expectedSrv {
+		t.Fatalf("expected Zotero-Server-ID %q, got %q", expectedSrv, gotServerID)
+	}
+	if gotAppName != expectedName {
+		t.Fatalf("expected appName %q, got %q", expectedName, gotAppName)
+	}
+	if _, err := zotClient.GetGroups(context.Background()); err != nil {
+		t.Fatalf("GetGroups failed: %v", err)
+	}
+	if gotAPIKey != expectedKey {
+		t.Fatalf("expected Zotero-API-Key header %q, got %q", expectedKey, gotAPIKey)
+	}
+
+	rejectAuth = true
+	if _, err := initZoteroClient(context.Background(), cfg, nil); err == nil {
+		t.Fatalf("expected initZoteroClient(detect) to fail when /local/authorize returns 403")
+	}
+}
