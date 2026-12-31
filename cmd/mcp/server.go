@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -830,9 +831,6 @@ func (zm *ZoteroMCP) handleSearchItems(ctx context.Context, _ *mcp.CallToolReque
 	if in.Tag != "" {
 		params["tag"] = in.Tag
 	}
-	if in.Collection != "" {
-		params["collection"] = in.Collection
-	}
 	if in.IncludeTrashed {
 		params["includeTrashed"] = "1"
 	}
@@ -846,7 +844,15 @@ func (zm *ZoteroMCP) handleSearchItems(ctx context.Context, _ *mcp.CallToolReque
 		params["since"] = strconv.FormatInt(in.Since, 10)
 	}
 
-	items, resp, err := zm.client.GetItemsQuery(ctx, groupID, params)
+	var (
+		items []model.Item
+		resp  *http.Response
+	)
+	if collectionKey := strings.TrimSpace(in.Collection); collectionKey != "" {
+		items, resp, err = zm.client.GetCollectionItemsQuery(ctx, groupID, collectionKey, params)
+	} else {
+		items, resp, err = zm.client.GetItemsQuery(ctx, groupID, params)
+	}
 	if err != nil {
 		return nil, SearchItemsOutput{}, fmt.Errorf("failed to search items in %s: %w", libraryDesc(groupID, libType), err)
 	}

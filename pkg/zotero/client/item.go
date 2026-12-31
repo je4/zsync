@@ -142,10 +142,26 @@ func (c *Client) GetItemByKey(ctx context.Context, groupId int64, key string) (*
 	return item, nil
 }
 
-// GetItemsQuery queries group items with arbitrary Zotero API query parameters
+// GetItemsQuery queries library items with arbitrary Zotero API query parameters
 // and returns the normalized items together with the raw HTTP response.
 func (c *Client) GetItemsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Item, *http.Response, error) {
 	endpoint := fmt.Sprintf("%s/items", c.libraryPrefix(groupId))
+	return c.getItemsFromEndpoint(ctx, endpoint, queryParams)
+}
+
+// GetCollectionItemsQuery queries items belonging to a specific collection
+// via <prefix>/collections/<collectionKey>/items (Zotero API v3 does not
+// support a ?collection= query parameter on /items).
+func (c *Client) GetCollectionItemsQuery(ctx context.Context, groupId int64, collectionKey string, queryParams map[string]string) ([]model.Item, *http.Response, error) {
+	collectionKey = strings.TrimSpace(collectionKey)
+	if collectionKey == "" {
+		return nil, nil, errors.New("collectionKey is required")
+	}
+	endpoint := fmt.Sprintf("%s/collections/%s/items", c.libraryPrefix(groupId), url.PathEscape(collectionKey))
+	return c.getItemsFromEndpoint(ctx, endpoint, queryParams)
+}
+
+func (c *Client) getItemsFromEndpoint(ctx context.Context, endpoint string, queryParams map[string]string) ([]model.Item, *http.Response, error) {
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}

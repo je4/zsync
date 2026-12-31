@@ -1000,8 +1000,11 @@ func TestPersonalUserLibraryLocalAndCloud(t *testing.T) {
 			}})
 		})
 		mux.HandleFunc("/users/0/items", func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("collection") != "D7N9WR56" {
-				http.Error(w, "unexpected collection filter", http.StatusBadRequest)
+			http.Error(w, "collection search must use /collections/<key>/items, not /items?collection=", http.StatusBadRequest)
+		})
+		mux.HandleFunc("/users/0/collections/D7N9WR56/items", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("collection") {
+				http.Error(w, "unexpected collection query parameter", http.StatusBadRequest)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
