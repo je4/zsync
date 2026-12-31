@@ -1336,7 +1336,10 @@ func (zm *ZoteroMCP) handleUpdateItem(ctx context.Context, _ *mcp.CallToolReques
 		clearItemField(&merged, fieldName)
 	}
 
-	lastMod := existing.Version
+	// Do not pass existing.Version as If-Unmodified-Since-Version: that header
+	// expects the library-wide Last-Modified-Version, while item-level locking
+	// is enforced via merged.Version in the JSON payload.
+	var lastMod int64
 	updatedKey, err := zm.client.UpdateItem(ctx, groupID, &merged, &lastMod)
 	if err != nil {
 		return nil, WriteItemOutput{}, fmt.Errorf("failed to update item %s in %s: %w", key, libraryDesc(groupID, libType), err)
@@ -1462,7 +1465,10 @@ func (zm *ZoteroMCP) handleUpdateCollection(ctx context.Context, _ *mcp.CallTool
 		merged.ParentCollection = model.ParentCollection(strings.TrimSpace(*in.ParentCollection))
 	}
 
-	lastMod := existing.Version
+	// Do not pass existing.Version as If-Unmodified-Since-Version: that header
+	// expects the library-wide Last-Modified-Version, while collection-level
+	// locking is enforced via merged.Version in the JSON payload.
+	var lastMod int64
 	updatedKey, err := zm.client.UpdateCollection(ctx, groupID, &merged, &lastMod)
 	if err != nil {
 		return nil, WriteCollectionOutput{}, fmt.Errorf("failed to update collection %s in %s: %w", key, libraryDesc(groupID, libType), err)

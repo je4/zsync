@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -113,6 +115,12 @@ func newMockZotero(t *testing.T) *mockZotero {
 			w.Header().Set("Last-Modified-Version", "10")
 			_ = json.MarshalWrite(w, list)
 		case http.MethodPost:
+			if imsv := r.Header.Get("If-Unmodified-Since-Version"); imsv != "" {
+				if imsv != strconv.FormatInt(mz.version, 10) {
+					http.Error(w, fmt.Sprintf("Library has been modified since specified version (expected %s, found %d)", imsv, mz.version), http.StatusPreconditionFailed)
+					return
+				}
+			}
 			var payload []map[string]any
 			if err := json.UnmarshalRead(r.Body, &payload); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
