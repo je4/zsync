@@ -20,9 +20,9 @@ import (
 func (c *Client) GetItemVersions(ctx context.Context, groupId int64, sinceVersion int64, trashed bool) (map[string]int64, int64, error) {
 	var endpoint string
 	if trashed {
-		endpoint = fmt.Sprintf("/groups/%v/items/trash", groupId)
+		endpoint = fmt.Sprintf("%s/items/trash", c.libraryPrefix(groupId))
 	} else {
-		endpoint = fmt.Sprintf("/groups/%v/items", groupId)
+		endpoint = fmt.Sprintf("%s/items", c.libraryPrefix(groupId))
 	}
 
 	q := url.Values{}
@@ -41,7 +41,7 @@ func (c *Client) GetItemsByKey(ctx context.Context, groupId int64, objectKeys []
 		return nil, errors.New("too many objectKeys (max. 50)")
 	}
 
-	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
+	endpoint := fmt.Sprintf("%s/items", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -79,7 +79,7 @@ func (c *Client) GetItemsTrashByKey(ctx context.Context, groupId int64, objectKe
 		return nil, errors.New("too many objectKeys (max. 50)")
 	}
 
-	endpoint := fmt.Sprintf("/groups/%v/items/trash", groupId)
+	endpoint := fmt.Sprintf("%s/items/trash", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -115,7 +115,7 @@ func (c *Client) GetItemsTrashByKey(ctx context.Context, groupId int64, objectKe
 // GetItemByKey retrieves a single item by key. It returns (nil, nil) when the
 // server responds with HTTP 404.
 func (c *Client) GetItemByKey(ctx context.Context, groupId int64, key string) (*model.Item, error) {
-	endpoint := fmt.Sprintf("/groups/%v/items/%v", groupId, key)
+	endpoint := fmt.Sprintf("%s/items/%v", c.libraryPrefix(groupId), key)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -145,7 +145,7 @@ func (c *Client) GetItemByKey(ctx context.Context, groupId int64, key string) (*
 // GetItemsQuery queries group items with arbitrary Zotero API query parameters
 // and returns the normalized items together with the raw HTTP response.
 func (c *Client) GetItemsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Item, *http.Response, error) {
-	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
+	endpoint := fmt.Sprintf("%s/items", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -186,7 +186,7 @@ func normalizeItems(items []model.Item) []model.Item {
 // lastModifiedVersion is positive. On HTTP 412 it updates lastModifiedVersion
 // from the response header and retries.
 func (c *Client) CreateItems(ctx context.Context, groupId int64, items []model.ItemGeneric, lastModifiedVersion *int64) (*model.ItemCollectionCreateResult, error) {
-	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
+	endpoint := fmt.Sprintf("%s/items", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
@@ -237,7 +237,7 @@ func (c *Client) CreateItems(ctx context.Context, groupId int64, items []model.I
 // when lastModifiedVersion is positive. On HTTP 412 it refreshes the version
 // and retries. It returns the resulting Zotero item key.
 func (c *Client) UpdateItem(ctx context.Context, groupId int64, item *model.ItemGeneric, lastModifiedVersion *int64) (string, error) {
-	endpoint := fmt.Sprintf("/groups/%v/items", groupId)
+	endpoint := fmt.Sprintf("%s/items", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
@@ -297,7 +297,7 @@ func (c *Client) UpdateItem(ctx context.Context, groupId int64, item *model.Item
 // DeleteItem deletes a single item from the group using
 // If-Unmodified-Since-Version when lastModifiedVersion is positive.
 func (c *Client) DeleteItem(ctx context.Context, groupId int64, itemKey string, lastModifiedVersion int64) error {
-	endpoint := fmt.Sprintf("/groups/%v/items/%v", groupId, itemKey)
+	endpoint := fmt.Sprintf("%s/items/%v", c.libraryPrefix(groupId), itemKey)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: DELETE %s", endpoint)
 	}
@@ -331,7 +331,7 @@ func (c *Client) DeleteItem(ctx context.Context, groupId int64, itemKey string, 
 // DownloadAttachment downloads the binary file for an attachment item and
 // returns its bytes, MIME content type, and MD5 checksum (from ETag or computed).
 func (c *Client) DownloadAttachment(ctx context.Context, groupId int64, itemKey string) ([]byte, string, string, error) {
-	endpoint := fmt.Sprintf("/groups/%v/items/%s/file", groupId, itemKey)
+	endpoint := fmt.Sprintf("%s/items/%s/file", c.libraryPrefix(groupId), itemKey)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -373,7 +373,7 @@ func (c *Client) UploadAttachment(ctx context.Context, groupId int64, itemKey st
 		contentType = "application/octet-stream"
 	}
 
-	endpoint := fmt.Sprintf("/groups/%v/items/%v/file", groupId, itemKey)
+	endpoint := fmt.Sprintf("%s/items/%v/file", c.libraryPrefix(groupId), itemKey)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}

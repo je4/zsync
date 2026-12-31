@@ -14,7 +14,7 @@ import (
 // GetDeleted returns the keys of all objects deleted from the given group since
 // sinceVersion. A group without any deletions yields an empty, non-nil result.
 func (c *Client) GetDeleted(ctx context.Context, groupId int64, sinceVersion int64) (*model.Delete, error) {
-	endpoint := fmt.Sprintf("/groups/%v/deleted", groupId)
+	endpoint := fmt.Sprintf("%s/deleted", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}

@@ -42,7 +42,7 @@ Alle Tools besitzen ausführliche Beschreibungen, typisierte JSON-Schemas (`json
 
 ## Einschränkungen & Sicherheitshinweise
 
-- **Nur Gruppenbibliotheken**: `pkg/zotero/client` nutzt `/groups/<groupId>/...`; persönliche User-Bibliotheken (`/users/<userId>/...`) werden nicht unterstützt.
+- **Gruppenbibliotheken & persönliche Bibliothek**: Neben Gruppenbibliotheken (`groupId > 0` bzw. `libraryType: "group"` → `/groups/<groupId>/...`) kann auch die persönliche Bibliothek (`libraryType: "user"`) abgefragt und bearbeitet werden. Lokal nutzt dies `/users/0/...`, in der Cloud `/users/<userId>/...`. `list_groups` liefert dazu das Feld `userLibrary` (`isLocal`, `userId`, `readable`, `writable`). In der Cloud wird vor einem Zugriff auf die persönliche Bibliothek geprüft, ob der konfigurierte API-Key die entsprechenden Berechtigungen (`access.user.library` bzw. `access.user.write`) besitzt; Gruppenbibliotheken bleiben davon unbeeinträchtigt.
 - **Konfliktschutz**: Bei `update_item`, `update_collection`, `delete_item` und `delete_collection` kann `expectedVersion` übergeben werden, um parallele Änderungen zu erkennen.
 - **Authentifizierung für MCP-Clients**: Über `auth_token` in der TOML-Konfiguration (oder `-auth-token` / `MCP_AUTH_TOKEN`) lässt sich ein `Authorization: Bearer <token>`-Schutz aktivieren.
 - **Lokaler Zotero-API-Key**: Steht in der Konfiguration `apikey = "detect"` (oder `-apikey detect`), ruft der Server beim Start über `DetectServerId` und `AuthorizeLocal` automatisch einen lokalen Key vom Zotero-Desktop-Client ab (`POST /local/authorize`, Bestätigung im Zotero-Popup). Ein `ZOTERO_API_KEY` aus Umgebung/`.env` wird dabei nicht verwendet.

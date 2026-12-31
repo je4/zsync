@@ -954,3 +954,228 @@ func TestInitZoteroClientDetectAPIKey(t *testing.T) {
 		t.Fatalf("expected initZoteroClient(detect) to fail when /local/authorize returns 403")
 	}
 }
+
+func TestPersonalUserLibraryLocalAndCloud(t *testing.T) {
+	connectSession := func(t *testing.T, endpoint, apiKey string, readOnly bool) *mcp.ClientSession {
+		t.Helper()
+		zotClient, err := client.NewClient(context.Background(), endpoint, apiKey, nil)
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		zm := NewZoteroMCP(zotClient, 0, readOnly, nil)
+		httpSrv := httptest.NewServer(newHTTPHandler(defaultConfig(), zm.NewMCPServer("test")))
+		t.Cleanup(httpSrv.Close)
+
+		mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+		session, err := mcpClient.Connect(context.Background(), &mcp.StreamableClientTransport{
+			Endpoint: httpSrv.URL + "/mcp",
+		}, nil)
+		if err != nil {
+			t.Fatalf("MCP connect failed: %v", err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
+
+	t.Run("local user library uses /users/0", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/users/0/groups", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, []model.Group{})
+		})
+		mux.HandleFunc("/users/0/collections", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Total-Results", "1")
+			w.Header().Set("Last-Modified-Version", "7")
+			_ = json.MarshalWrite(w, []model.Collection{{
+				Key:     "D7N9WR56",
+				Version: 7,
+				Library: model.Library{Type: "user", Id: 0, Name: "My Library"},
+				Data: model.CollectionData{
+					Key:              "D7N9WR56",
+					Name:             "export 21.3.2018, 16:11:04",
+					Relations:        model.RelationList{},
+					ParentCollection: "",
+				},
+			}})
+		})
+		mux.HandleFunc("/users/0/items", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("collection") != "D7N9WR56" {
+				http.Error(w, "unexpected collection filter", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Total-Results", "1")
+			w.Header().Set("Last-Modified-Version", "7")
+			_ = json.MarshalWrite(w, []model.Item{{
+				Key:     "USERIT01",
+				Version: 3,
+				Library: model.Library{Type: "user", Id: 0, Name: "My Library"},
+				Data: model.ItemGeneric{
+					Key:      "USERIT01",
+					Version:  3,
+					ItemType: "book",
+					Title:    "Local Personal Book",
+				},
+			}})
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+
+		session := connectSession(t, srv.URL, "", true)
+
+		groupsRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_groups"})
+		if err != nil || groupsRes.IsError {
+			t.Fatalf("list_groups failed: err=%v text=%s", err, extractText(groupsRes))
+		}
+		var groupsOut ListGroupsOutput
+		raw, _ := json.Marshal(groupsRes.StructuredContent)
+		if err := json.Unmarshal(raw, &groupsOut); err != nil {
+			t.Fatalf("unmarshal list_groups failed: %v", err)
+		}
+		if groupsOut.UserLibrary == nil || !groupsOut.UserLibrary.IsLocal || !groupsOut.UserLibrary.Readable || groupsOut.UserLibrary.Writable {
+			t.Fatalf("unexpected local userLibrary info: %+v", groupsOut.UserLibrary)
+		}
+
+		collRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "list_collections",
+			Arguments: map[string]any{"libraryType": "user", "topOnly": true},
+		})
+		if err != nil || collRes.IsError {
+			t.Fatalf("list_collections(user) failed: err=%v text=%s", err, extractText(collRes))
+		}
+		var collOut ListCollectionsOutput
+		raw, _ = json.Marshal(collRes.StructuredContent)
+		if err := json.Unmarshal(raw, &collOut); err != nil {
+			t.Fatalf("unmarshal list_collections failed: %v", err)
+		}
+		if collOut.LibraryType != "user" || collOut.GroupID != 0 || len(collOut.Collections) != 1 || collOut.Collections[0].Key != "D7N9WR56" {
+			t.Fatalf("unexpected user collections output: %+v", collOut)
+		}
+
+		searchRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "search_items",
+			Arguments: map[string]any{"libraryType": "user", "collection": "D7N9WR56"},
+		})
+		if err != nil || searchRes.IsError {
+			t.Fatalf("search_items(user) failed: err=%v text=%s", err, extractText(searchRes))
+		}
+		var searchOut SearchItemsOutput
+		raw, _ = json.Marshal(searchRes.StructuredContent)
+		if err := json.Unmarshal(raw, &searchOut); err != nil {
+			t.Fatalf("unmarshal search_items failed: %v", err)
+		}
+		if searchOut.LibraryType != "user" || searchOut.GroupID != 0 || len(searchOut.Items) != 1 || searchOut.Items[0].Key != "USERIT01" {
+			t.Fatalf("unexpected user items output: %+v", searchOut)
+		}
+	})
+
+	t.Run("cloud user library uses /users/<userId> and checks permissions", func(t *testing.T) {
+		var allowRead, allowWrite bool
+		var hitUserZero, hitUser42 bool
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/keys/current", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, map[string]any{
+				"userID":   42,
+				"username": "clouduser",
+				"access": map[string]any{
+					"user": map[string]any{
+						"library": allowRead,
+						"write":   allowWrite,
+					},
+				},
+			})
+		})
+		mux.HandleFunc("/users/42/groups", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, []model.Group{{Id: 123, Version: 1, Data: model.GroupData{Name: "Cloud Group"}}})
+		})
+		mux.HandleFunc("/users/0/", func(w http.ResponseWriter, _ *http.Request) {
+			hitUserZero = true
+			http.Error(w, "cloud must never call /users/0", http.StatusBadRequest)
+		})
+		mux.HandleFunc("/users/42/collections", func(w http.ResponseWriter, _ *http.Request) {
+			hitUser42 = true
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Total-Results", "1")
+			w.Header().Set("Last-Modified-Version", "9")
+			_ = json.MarshalWrite(w, []model.Collection{{
+				Key:     "CLOUDC01",
+				Version: 9,
+				Library: model.Library{Type: "user", Id: 42, Name: "Cloud Library"},
+				Data: model.CollectionData{
+					Key:              "CLOUDC01",
+					Name:             "Cloud Personal",
+					Relations:        model.RelationList{},
+					ParentCollection: "",
+				},
+			}})
+		})
+		mux.HandleFunc("/groups/123/items", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Total-Results", "0")
+			w.Header().Set("Last-Modified-Version", "1")
+			_ = json.MarshalWrite(w, []model.Item{})
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+
+		// Case 1: Cloud key WITHOUT user library permission. Groups still work.
+		allowRead, allowWrite = false, false
+		noPermSession := connectSession(t, srv.URL, "cloud-key", false)
+
+		groupsRes, err := noPermSession.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_groups"})
+		if err != nil || groupsRes.IsError {
+			t.Fatalf("cloud list_groups failed: err=%v text=%s", err, extractText(groupsRes))
+		}
+		var groupsOut ListGroupsOutput
+		raw, _ := json.Marshal(groupsRes.StructuredContent)
+		if err := json.Unmarshal(raw, &groupsOut); err != nil {
+			t.Fatalf("unmarshal cloud list_groups failed: %v", err)
+		}
+		if groupsOut.UserLibrary == nil || groupsOut.UserLibrary.IsLocal || groupsOut.UserLibrary.UserID != 42 || groupsOut.UserLibrary.Readable || groupsOut.UserLibrary.Writable {
+			t.Fatalf("unexpected cloud no-perm userLibrary info: %+v", groupsOut.UserLibrary)
+		}
+		deniedRes, err := noPermSession.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "list_collections",
+			Arguments: map[string]any{"libraryType": "user"},
+		})
+		if err != nil || !deniedRes.IsError || !strings.Contains(extractText(deniedRes), "missing user library read permission") {
+			t.Fatalf("expected missing read permission error, got err=%v isError=%v text=%s", err, deniedRes != nil && deniedRes.IsError, extractText(deniedRes))
+		}
+		groupSearchRes, err := noPermSession.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "search_items",
+			Arguments: map[string]any{"groupId": 123},
+		})
+		if err != nil || groupSearchRes.IsError {
+			t.Fatalf("cloud group search_items should still work: err=%v text=%s", err, extractText(groupSearchRes))
+		}
+
+		// Case 2: Cloud key WITH user library read permission, NO write permission.
+		allowRead, allowWrite = true, false
+		readOnlyCloudSession := connectSession(t, srv.URL, "cloud-key", false)
+
+		collRes, err := readOnlyCloudSession.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "list_collections",
+			Arguments: map[string]any{"libraryType": "user"},
+		})
+		if err != nil || collRes.IsError {
+			t.Fatalf("cloud list_collections(user) failed: err=%v text=%s", err, extractText(collRes))
+		}
+		if !hitUser42 {
+			t.Fatalf("expected cloud request to hit /users/42/collections")
+		}
+		if hitUserZero {
+			t.Fatalf("cloud request must never hit /users/0/")
+		}
+		writeDeniedRes, err := readOnlyCloudSession.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "create_item",
+			Arguments: map[string]any{"libraryType": "user", "itemType": "book", "title": "Nope"},
+		})
+		if err != nil || !writeDeniedRes.IsError || !strings.Contains(extractText(writeDeniedRes), "missing user library write permission") {
+			t.Fatalf("expected missing write permission error, got err=%v isError=%v text=%s", err, writeDeniedRes != nil && writeDeniedRes.IsError, extractText(writeDeniedRes))
+		}
+	})
+}

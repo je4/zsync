@@ -12,7 +12,7 @@ import (
 // GetTags returns all tags of the group that changed since sinceVersion,
 // together with the group's last modified version.
 func (c *Client) GetTags(ctx context.Context, groupId int64, sinceVersion int64) ([]model.Tag, int64, error) {
-	endpoint := fmt.Sprintf("/groups/%v/tags", groupId)
+	endpoint := fmt.Sprintf("%s/tags", c.libraryPrefix(groupId))
 	q := url.Values{}
 	if sinceVersion > 0 {
 		q.Set("since", strconv.FormatInt(sinceVersion, 10))

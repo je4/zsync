@@ -13,7 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const serverInstructions = `This MCP server exposes a Zotero group-library API backed by pkg/zotero/client.
+const serverInstructions = `This MCP server exposes a Zotero library API backed by pkg/zotero/client (group libraries and the personal user library).
 
 Zotero item structure:
 - Every item has an 'itemType' (e.g. 'journalArticle', 'book', 'artwork', 'document', 'webpage', 'note', 'attachment').
@@ -25,12 +25,12 @@ Zotero item structure:
 - Call get_item_type_schema (or read MCP resource 'zotero://schema/item-types/{itemType}' / 'zotero://schema/item-types') before create_item or update_item to inspect allowed fields, baseField mappings, and valid creatorTypes (including primary roles).
 
 Recommended workflow:
-1. Call list_groups first if you do not know which groupId to use (unless a default group is configured on the server).
+1. Call list_groups first if you do not know which groupId to use (unless a default group is configured on the server). list_groups also returns 'userLibrary' showing whether the personal user library is accessible.
 2. Use search_items to find items by keyword, tag, itemType, or collection. Use get_item or get_items_by_keys to inspect full metadata and the current item version.
 3. Use list_collections and list_tags to discover existing folder structures and tags.
 4. Before creating or updating items, check list_item_types and get_item_type_schema so only valid fields and creatorTypes are sent (create_item and update_item validate them against the embedded Zotero schema).
 5. When updating an item with update_item, only pass the fields you want to change; existing fields are loaded and preserved automatically (Load-Merge-Save). Pass expectedVersion to guard against concurrent edits.
-6. All operations target Zotero group libraries (/groups/<groupId>/...). Personal user libraries are not supported by the underlying client.
+6. Operations target either a Zotero group library (pass groupId > 0 or libraryType: 'group' -> /groups/<groupId>/...) or the personal user library (pass libraryType: 'user' -> /users/0/... locally, or /users/<userId>/... in the cloud). In the cloud, personal user library access requires the corresponding API key permissions (reported in list_groups.userLibrary).
 7. Destructive tools (delete_item, delete_collection) require explicit confirmation of intent from the user and should only be used after verifying the exact key.`
 
 // ZoteroMCP wraps a Zotero API client and exposes it as MCP tools.
@@ -89,6 +89,67 @@ func (zm *ZoteroMCP) writeToolDescription(desc string) string {
 
 func (zm *ZoteroMCP) readOnlyError(toolName string) error {
 	return fmt.Errorf("server is running in read-only mode: %s is disabled and no changes were made to Zotero (set read_only = false in the TOML config to enable write operations)", toolName)
+}
+
+const (
+	libraryTypeGroup = "group"
+	libraryTypeUser  = "user"
+)
+
+func (zm *ZoteroMCP) userLibraryInfo() *UserLibraryInfo {
+	if zm.client.CurrentKey != nil && zm.client.CurrentKey.UserId != 0 {
+		return &UserLibraryInfo{
+			LibraryType: libraryTypeUser,
+			UserID:      zm.client.CurrentKey.UserId,
+			IsLocal:     false,
+			Readable:    zm.client.CurrentKey.Access.User.Library,
+			Writable:    zm.client.CurrentKey.Access.User.Write && !zm.readOnly,
+		}
+	}
+	return &UserLibraryInfo{
+		LibraryType: libraryTypeUser,
+		UserID:      0,
+		IsLocal:     true,
+		Readable:    true,
+		Writable:    !zm.readOnly,
+	}
+}
+
+func (zm *ZoteroMCP) resolveLibrary(groupID int64, libraryType string, write bool) (int64, string, error) {
+	lt := strings.ToLower(strings.TrimSpace(libraryType))
+	switch lt {
+	case libraryTypeUser:
+		info := zm.userLibraryInfo()
+		if !info.IsLocal {
+			if !info.Readable {
+				return 0, "", fmt.Errorf("personal user library (userId=%d) is not accessible with the configured cloud API key (missing user library read permission)", info.UserID)
+			}
+			if write && zm.client.CurrentKey != nil && !zm.client.CurrentKey.Access.User.Write {
+				return 0, "", fmt.Errorf("personal user library (userId=%d) is not writable with the configured cloud API key (missing user library write permission)", info.UserID)
+			}
+		}
+		return 0, libraryTypeUser, nil
+	case "", libraryTypeGroup:
+		if groupID > 0 {
+			return groupID, libraryTypeGroup, nil
+		}
+		if zm.defaultGroupID > 0 {
+			return zm.defaultGroupID, libraryTypeGroup, nil
+		}
+		if lt == libraryTypeGroup {
+			return 0, "", fmt.Errorf("groupId is required when libraryType is 'group' (no default_group_id configured on server); call list_groups to find accessible group IDs")
+		}
+		return 0, "", fmt.Errorf("groupId is required (no default_group_id configured on server); call list_groups to find accessible group IDs, or pass libraryType='user' for the personal library")
+	default:
+		return 0, "", fmt.Errorf("invalid libraryType %q (expected 'group' or 'user')", libraryType)
+	}
+}
+
+func libraryDesc(groupID int64, libraryType string) string {
+	if libraryType == libraryTypeUser {
+		return "personal user library"
+	}
+	return fmt.Sprintf("group %d", groupID)
 }
 
 func (zm *ZoteroMCP) resolveGroupID(groupID int64) (int64, error) {
@@ -370,9 +431,18 @@ func (zm *ZoteroMCP) registerWriteTools(server *mcp.Server) {
 
 type EmptyInput struct{}
 
+type UserLibraryInfo struct {
+	LibraryType string `json:"libraryType"`
+	UserID      int64  `json:"userId"`
+	IsLocal     bool   `json:"isLocal"`
+	Readable    bool   `json:"readable"`
+	Writable    bool   `json:"writable"`
+}
+
 type ListGroupsOutput struct {
-	Groups []*model.Group `json:"groups"`
-	Count  int            `json:"count"`
+	Groups      []*model.Group   `json:"groups"`
+	Count       int              `json:"count"`
+	UserLibrary *UserLibraryInfo `json:"userLibrary,omitempty"`
 }
 
 type GroupInput struct {
@@ -384,7 +454,8 @@ type GroupOutput struct {
 }
 
 type SearchItemsInput struct {
-	GroupID        int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
+	GroupID        int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType    string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
 	Query          string `json:"q,omitempty" jsonschema:"Quick search query string (searches titles, creators, years, or full text depending on qmode)."`
 	QueryMode      string `json:"qmode,omitempty" jsonschema:"Search mode: 'titleCreatorYear' (default) or 'everything' (includes full text and notes)."`
 	ItemType       string `json:"itemType,omitempty" jsonschema:"Filter by Zotero itemType (e.g. 'journalArticle', 'book', 'document', 'note', '-attachment')."`
@@ -446,6 +517,7 @@ func toItemViews(items []model.Item) ([]ItemView, error) {
 
 type SearchItemsOutput struct {
 	GroupID             int64      `json:"groupId"`
+	LibraryType         string     `json:"libraryType,omitempty"`
 	Items               []ItemView `json:"items"`
 	Returned            int        `json:"returned"`
 	TotalResults        int64      `json:"totalResults"`
@@ -456,8 +528,9 @@ type SearchItemsOutput struct {
 }
 
 type GetItemInput struct {
-	GroupID int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
-	Key     string `json:"key" jsonschema:"The 8-character Zotero item key."`
+	GroupID     int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
+	Key         string `json:"key" jsonschema:"The 8-character Zotero item key."`
 }
 
 type GetItemOutput struct {
@@ -465,8 +538,9 @@ type GetItemOutput struct {
 }
 
 type GetItemsByKeysInput struct {
-	GroupID int64    `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
-	Keys    []string `json:"keys" jsonschema:"List of Zotero item keys to fetch (1 to 50 keys)."`
+	GroupID     int64    `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType string   `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
+	Keys        []string `json:"keys" jsonschema:"List of Zotero item keys to fetch (1 to 50 keys)."`
 }
 
 type GetItemsByKeysOutput struct {
@@ -475,12 +549,13 @@ type GetItemsByKeysOutput struct {
 }
 
 type ListCollectionsInput struct {
-	GroupID   int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
-	TopOnly   bool   `json:"topOnly,omitempty" jsonschema:"If true, return only top-level collections without a parentCollection."`
-	Sort      string `json:"sort,omitempty" jsonschema:"Sort field (e.g. 'title', 'dateModified', 'dateAdded')."`
-	Direction string `json:"direction,omitempty" jsonschema:"Sort direction: 'asc' or 'desc'."`
-	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum number of collections to return (1-100, default 50)."`
-	Start     int    `json:"start,omitempty" jsonschema:"Pagination offset (0-based)."`
+	GroupID     int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
+	TopOnly     bool   `json:"topOnly,omitempty" jsonschema:"If true, return only top-level collections without a parentCollection."`
+	Sort        string `json:"sort,omitempty" jsonschema:"Sort field (e.g. 'title', 'dateModified', 'dateAdded')."`
+	Direction   string `json:"direction,omitempty" jsonschema:"Sort direction: 'asc' or 'desc'."`
+	Limit       int    `json:"limit,omitempty" jsonschema:"Maximum number of collections to return (1-100, default 50)."`
+	Start       int    `json:"start,omitempty" jsonschema:"Pagination offset (0-based)."`
 }
 
 // CollectionDataView mirrors model.CollectionData with ParentCollection as a
@@ -539,6 +614,7 @@ func toCollectionViews(collections []model.Collection) []CollectionView {
 
 type ListCollectionsOutput struct {
 	GroupID             int64            `json:"groupId"`
+	LibraryType         string           `json:"libraryType,omitempty"`
 	Collections         []CollectionView `json:"collections"`
 	Returned            int              `json:"returned"`
 	TotalResults        int64            `json:"totalResults"`
@@ -547,8 +623,9 @@ type ListCollectionsOutput struct {
 }
 
 type GetCollectionInput struct {
-	GroupID int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
-	Key     string `json:"key" jsonschema:"The Zotero collection key."`
+	GroupID     int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
+	Key         string `json:"key" jsonschema:"The Zotero collection key."`
 }
 
 type GetCollectionOutput struct {
@@ -556,25 +633,29 @@ type GetCollectionOutput struct {
 }
 
 type ListTagsInput struct {
-	GroupID      int64 `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
-	SinceVersion int64 `json:"sinceVersion,omitempty" jsonschema:"If positive, return only tags changed after this library version."`
+	GroupID      int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType  string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
+	SinceVersion int64  `json:"sinceVersion,omitempty" jsonschema:"If positive, return only tags changed after this library version."`
 }
 
 type ListTagsOutput struct {
 	GroupID             int64       `json:"groupId"`
+	LibraryType         string      `json:"libraryType,omitempty"`
 	Tags                []model.Tag `json:"tags"`
 	Count               int         `json:"count"`
 	LastModifiedVersion int64       `json:"lastModifiedVersion"`
 }
 
 type GetDeletedInput struct {
-	GroupID      int64 `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
-	SinceVersion int64 `json:"sinceVersion" jsonschema:"Return objects deleted after this Zotero library version."`
+	GroupID      int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType  string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
+	SinceVersion int64  `json:"sinceVersion" jsonschema:"Return objects deleted after this Zotero library version."`
 }
 
 type GetDeletedOutput struct {
-	GroupID int64         `json:"groupId"`
-	Deleted *model.Delete `json:"deleted"`
+	GroupID     int64         `json:"groupId"`
+	LibraryType string        `json:"libraryType,omitempty"`
+	Deleted     *model.Delete `json:"deleted"`
 }
 
 type ItemTypeInfo struct {
@@ -601,7 +682,8 @@ type ItemTypeSchemaOutput struct {
 }
 
 type CreateItemInput struct {
-	GroupID      int64                  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
+	GroupID      int64                  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType  string                 `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
 	ItemType     string                 `json:"itemType" jsonschema:"Valid Zotero itemType (e.g. 'journalArticle', 'book', 'document', 'webpage', 'note'). Call list_item_types to see all valid values."`
 	Title        string                 `json:"title,omitempty" jsonschema:"Item title."`
 	AbstractNote string                 `json:"abstractNote,omitempty" jsonschema:"Abstract or summary text."`
@@ -620,13 +702,15 @@ type CreateItemInput struct {
 
 type WriteItemOutput struct {
 	GroupID             int64     `json:"groupId"`
+	LibraryType         string    `json:"libraryType,omitempty"`
 	Key                 string    `json:"key"`
 	LastModifiedVersion int64     `json:"lastModifiedVersion"`
 	Item                *ItemView `json:"item,omitempty"`
 }
 
 type UpdateItemInput struct {
-	GroupID         int64                   `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
+	GroupID         int64                   `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType     string                  `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
 	Key             string                  `json:"key" jsonschema:"Key of the existing item to update."`
 	ExpectedVersion int64                   `json:"expectedVersion,omitempty" jsonschema:"Optional optimistic-locking guard: if positive and different from the current server version, the update is aborted without overwriting."`
 	Title           *string                 `json:"title,omitempty" jsonschema:"New title (leave omitted to keep current value)."`
@@ -646,25 +730,29 @@ type UpdateItemInput struct {
 }
 
 type DeleteObjectInput struct {
-	GroupID         int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
+	GroupID         int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType     string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
 	Key             string `json:"key" jsonschema:"Key of the object to delete."`
 	ExpectedVersion int64  `json:"expectedVersion,omitempty" jsonschema:"Optional optimistic-locking guard: if positive and different from the current server version, deletion is aborted."`
 }
 
 type DeleteObjectOutput struct {
-	GroupID int64  `json:"groupId"`
-	Key     string `json:"key"`
-	Deleted bool   `json:"deleted"`
+	GroupID     int64  `json:"groupId"`
+	LibraryType string `json:"libraryType,omitempty"`
+	Key         string `json:"key"`
+	Deleted     bool   `json:"deleted"`
 }
 
 type CreateCollectionInput struct {
-	GroupID          int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
+	GroupID          int64  `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType      string `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
 	Name             string `json:"name" jsonschema:"Display name of the new collection."`
 	ParentCollection string `json:"parentCollection,omitempty" jsonschema:"Optional parent collection key for nesting."`
 }
 
 type UpdateCollectionInput struct {
-	GroupID          int64   `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured on the server."`
+	GroupID          int64   `json:"groupId,omitempty" jsonschema:"Zotero group library ID. Optional if default_group_id is configured or libraryType is 'user'."`
+	LibraryType      string  `json:"libraryType,omitempty" jsonschema:"Target library type: 'group' (default) or 'user' (personal library; /users/0 locally, /users/<userId> in the cloud)."`
 	Key              string  `json:"key" jsonschema:"Key of the existing collection to update."`
 	ExpectedVersion  int64   `json:"expectedVersion,omitempty" jsonschema:"Optional optimistic-locking guard: if positive and different from the current server version, update is aborted."`
 	Name             *string `json:"name,omitempty" jsonschema:"New collection name (leave omitted to keep current name)."`
@@ -673,6 +761,7 @@ type UpdateCollectionInput struct {
 
 type WriteCollectionOutput struct {
 	GroupID             int64           `json:"groupId"`
+	LibraryType         string          `json:"libraryType,omitempty"`
 	Key                 string          `json:"key"`
 	LastModifiedVersion int64           `json:"lastModifiedVersion"`
 	Collection          *CollectionView `json:"collection,omitempty"`
@@ -686,8 +775,9 @@ func (zm *ZoteroMCP) handleListGroups(ctx context.Context, _ *mcp.CallToolReques
 		return nil, ListGroupsOutput{}, fmt.Errorf("failed to list groups: %w", err)
 	}
 	return nil, ListGroupsOutput{
-		Groups: groups,
-		Count:  len(groups),
+		Groups:      groups,
+		Count:       len(groups),
+		UserLibrary: zm.userLibraryInfo(),
 	}, nil
 }
 
@@ -707,7 +797,7 @@ func (zm *ZoteroMCP) handleGetGroup(ctx context.Context, _ *mcp.CallToolRequest,
 }
 
 func (zm *ZoteroMCP) handleSearchItems(ctx context.Context, _ *mcp.CallToolRequest, in SearchItemsInput) (*mcp.CallToolResult, SearchItemsOutput, error) {
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, false)
 	if err != nil {
 		return nil, SearchItemsOutput{}, err
 	}
@@ -758,7 +848,7 @@ func (zm *ZoteroMCP) handleSearchItems(ctx context.Context, _ *mcp.CallToolReque
 
 	items, resp, err := zm.client.GetItemsQuery(ctx, groupID, params)
 	if err != nil {
-		return nil, SearchItemsOutput{}, fmt.Errorf("failed to search items in group %d: %w", groupID, err)
+		return nil, SearchItemsOutput{}, fmt.Errorf("failed to search items in %s: %w", libraryDesc(groupID, libType), err)
 	}
 
 	var totalResults, lastMod int64
@@ -780,6 +870,7 @@ func (zm *ZoteroMCP) handleSearchItems(ctx context.Context, _ *mcp.CallToolReque
 
 	return nil, SearchItemsOutput{
 		GroupID:             groupID,
+		LibraryType:         libType,
 		Items:               views,
 		Returned:            len(views),
 		TotalResults:        totalResults,
@@ -791,7 +882,7 @@ func (zm *ZoteroMCP) handleSearchItems(ctx context.Context, _ *mcp.CallToolReque
 }
 
 func (zm *ZoteroMCP) handleGetItem(ctx context.Context, _ *mcp.CallToolRequest, in GetItemInput) (*mcp.CallToolResult, GetItemOutput, error) {
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, false)
 	if err != nil {
 		return nil, GetItemOutput{}, err
 	}
@@ -801,10 +892,10 @@ func (zm *ZoteroMCP) handleGetItem(ctx context.Context, _ *mcp.CallToolRequest, 
 	}
 	item, err := zm.client.GetItemByKey(ctx, groupID, key)
 	if err != nil {
-		return nil, GetItemOutput{}, fmt.Errorf("failed to get item %s in group %d: %w", key, groupID, err)
+		return nil, GetItemOutput{}, fmt.Errorf("failed to get item %s in %s: %w", key, libraryDesc(groupID, libType), err)
 	}
 	if item == nil {
-		return nil, GetItemOutput{}, fmt.Errorf("item %s not found in group %d", key, groupID)
+		return nil, GetItemOutput{}, fmt.Errorf("item %s not found in %s", key, libraryDesc(groupID, libType))
 	}
 	view, err := toItemView(item)
 	if err != nil {
@@ -814,7 +905,7 @@ func (zm *ZoteroMCP) handleGetItem(ctx context.Context, _ *mcp.CallToolRequest, 
 }
 
 func (zm *ZoteroMCP) handleGetItemsByKeys(ctx context.Context, _ *mcp.CallToolRequest, in GetItemsByKeysInput) (*mcp.CallToolResult, GetItemsByKeysOutput, error) {
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, false)
 	if err != nil {
 		return nil, GetItemsByKeysOutput{}, err
 	}
@@ -823,7 +914,7 @@ func (zm *ZoteroMCP) handleGetItemsByKeys(ctx context.Context, _ *mcp.CallToolRe
 	}
 	items, err := zm.client.GetItemsByKey(ctx, groupID, in.Keys)
 	if err != nil {
-		return nil, GetItemsByKeysOutput{}, fmt.Errorf("failed to get items in group %d: %w", groupID, err)
+		return nil, GetItemsByKeysOutput{}, fmt.Errorf("failed to get items in %s: %w", libraryDesc(groupID, libType), err)
 	}
 	views, err := toItemViews(items)
 	if err != nil {
@@ -836,7 +927,7 @@ func (zm *ZoteroMCP) handleGetItemsByKeys(ctx context.Context, _ *mcp.CallToolRe
 }
 
 func (zm *ZoteroMCP) handleListCollections(ctx context.Context, _ *mcp.CallToolRequest, in ListCollectionsInput) (*mcp.CallToolResult, ListCollectionsOutput, error) {
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, false)
 	if err != nil {
 		return nil, ListCollectionsOutput{}, err
 	}
@@ -866,7 +957,7 @@ func (zm *ZoteroMCP) handleListCollections(ctx context.Context, _ *mcp.CallToolR
 
 	collections, resp, err := zm.client.GetCollectionsQuery(ctx, groupID, params)
 	if err != nil {
-		return nil, ListCollectionsOutput{}, fmt.Errorf("failed to list collections in group %d: %w", groupID, err)
+		return nil, ListCollectionsOutput{}, fmt.Errorf("failed to list collections in %s: %w", libraryDesc(groupID, libType), err)
 	}
 	if in.TopOnly {
 		filtered := make([]model.Collection, 0, len(collections))
@@ -892,6 +983,7 @@ func (zm *ZoteroMCP) handleListCollections(ctx context.Context, _ *mcp.CallToolR
 
 	return nil, ListCollectionsOutput{
 		GroupID:             groupID,
+		LibraryType:         libType,
 		Collections:         toCollectionViews(collections),
 		Returned:            len(collections),
 		TotalResults:        totalResults,
@@ -901,7 +993,7 @@ func (zm *ZoteroMCP) handleListCollections(ctx context.Context, _ *mcp.CallToolR
 }
 
 func (zm *ZoteroMCP) handleGetCollection(ctx context.Context, _ *mcp.CallToolRequest, in GetCollectionInput) (*mcp.CallToolResult, GetCollectionOutput, error) {
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, false)
 	if err != nil {
 		return nil, GetCollectionOutput{}, err
 	}
@@ -911,28 +1003,29 @@ func (zm *ZoteroMCP) handleGetCollection(ctx context.Context, _ *mcp.CallToolReq
 	}
 	coll, err := zm.client.GetCollectionByKey(ctx, groupID, key)
 	if err != nil {
-		return nil, GetCollectionOutput{}, fmt.Errorf("failed to get collection %s in group %d: %w", key, groupID, err)
+		return nil, GetCollectionOutput{}, fmt.Errorf("failed to get collection %s in %s: %w", key, libraryDesc(groupID, libType), err)
 	}
 	if coll == nil {
-		return nil, GetCollectionOutput{}, fmt.Errorf("collection %s not found in group %d", key, groupID)
+		return nil, GetCollectionOutput{}, fmt.Errorf("collection %s not found in %s", key, libraryDesc(groupID, libType))
 	}
 	return nil, GetCollectionOutput{Collection: toCollectionView(coll)}, nil
 }
 
 func (zm *ZoteroMCP) handleListTags(ctx context.Context, _ *mcp.CallToolRequest, in ListTagsInput) (*mcp.CallToolResult, ListTagsOutput, error) {
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, false)
 	if err != nil {
 		return nil, ListTagsOutput{}, err
 	}
 	tags, lastMod, err := zm.client.GetTags(ctx, groupID, in.SinceVersion)
 	if err != nil {
-		return nil, ListTagsOutput{}, fmt.Errorf("failed to list tags in group %d: %w", groupID, err)
+		return nil, ListTagsOutput{}, fmt.Errorf("failed to list tags in %s: %w", libraryDesc(groupID, libType), err)
 	}
 	if tags == nil {
 		tags = []model.Tag{}
 	}
 	return nil, ListTagsOutput{
 		GroupID:             groupID,
+		LibraryType:         libType,
 		Tags:                tags,
 		Count:               len(tags),
 		LastModifiedVersion: lastMod,
@@ -940,17 +1033,18 @@ func (zm *ZoteroMCP) handleListTags(ctx context.Context, _ *mcp.CallToolRequest,
 }
 
 func (zm *ZoteroMCP) handleGetDeleted(ctx context.Context, _ *mcp.CallToolRequest, in GetDeletedInput) (*mcp.CallToolResult, GetDeletedOutput, error) {
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, false)
 	if err != nil {
 		return nil, GetDeletedOutput{}, err
 	}
 	del, err := zm.client.GetDeleted(ctx, groupID, in.SinceVersion)
 	if err != nil {
-		return nil, GetDeletedOutput{}, fmt.Errorf("failed to get deleted objects in group %d: %w", groupID, err)
+		return nil, GetDeletedOutput{}, fmt.Errorf("failed to get deleted objects in %s: %w", libraryDesc(groupID, libType), err)
 	}
 	return nil, GetDeletedOutput{
-		GroupID: groupID,
-		Deleted: del,
+		GroupID:     groupID,
+		LibraryType: libType,
+		Deleted:     del,
 	}, nil
 }
 
@@ -1071,7 +1165,7 @@ func (zm *ZoteroMCP) handleCreateItem(ctx context.Context, _ *mcp.CallToolReques
 	if zm.readOnly {
 		return nil, WriteItemOutput{}, zm.readOnlyError("create_item")
 	}
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, true)
 	if err != nil {
 		return nil, WriteItemOutput{}, err
 	}
@@ -1127,13 +1221,14 @@ func (zm *ZoteroMCP) handleCreateItem(ctx context.Context, _ *mcp.CallToolReques
 	var lastMod int64
 	key, err := zm.client.UpdateItem(ctx, groupID, itemData, &lastMod)
 	if err != nil {
-		return nil, WriteItemOutput{}, fmt.Errorf("failed to create item in group %d: %w", groupID, err)
+		return nil, WriteItemOutput{}, fmt.Errorf("failed to create item in %s: %w", libraryDesc(groupID, libType), err)
 	}
 
 	created, _ := zm.client.GetItemByKey(ctx, groupID, key)
 	createdView, _ := toItemView(created)
 	return nil, WriteItemOutput{
 		GroupID:             groupID,
+		LibraryType:         libType,
 		Key:                 key,
 		LastModifiedVersion: lastMod,
 		Item:                createdView,
@@ -1144,7 +1239,7 @@ func (zm *ZoteroMCP) handleUpdateItem(ctx context.Context, _ *mcp.CallToolReques
 	if zm.readOnly {
 		return nil, WriteItemOutput{}, zm.readOnlyError("update_item")
 	}
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, true)
 	if err != nil {
 		return nil, WriteItemOutput{}, err
 	}
@@ -1155,10 +1250,10 @@ func (zm *ZoteroMCP) handleUpdateItem(ctx context.Context, _ *mcp.CallToolReques
 
 	existing, err := zm.client.GetItemByKey(ctx, groupID, key)
 	if err != nil {
-		return nil, WriteItemOutput{}, fmt.Errorf("failed to load item %s in group %d before update: %w", key, groupID, err)
+		return nil, WriteItemOutput{}, fmt.Errorf("failed to load item %s in %s before update: %w", key, libraryDesc(groupID, libType), err)
 	}
 	if existing == nil {
-		return nil, WriteItemOutput{}, fmt.Errorf("item %s not found in group %d", key, groupID)
+		return nil, WriteItemOutput{}, fmt.Errorf("item %s not found in %s", key, libraryDesc(groupID, libType))
 	}
 	if in.ExpectedVersion > 0 && existing.Version != in.ExpectedVersion {
 		return nil, WriteItemOutput{}, fmt.Errorf("version conflict for item %s: expected %d, current server version is %d; reload the item and retry", key, in.ExpectedVersion, existing.Version)
@@ -1238,13 +1333,14 @@ func (zm *ZoteroMCP) handleUpdateItem(ctx context.Context, _ *mcp.CallToolReques
 	lastMod := existing.Version
 	updatedKey, err := zm.client.UpdateItem(ctx, groupID, &merged, &lastMod)
 	if err != nil {
-		return nil, WriteItemOutput{}, fmt.Errorf("failed to update item %s in group %d: %w", key, groupID, err)
+		return nil, WriteItemOutput{}, fmt.Errorf("failed to update item %s in %s: %w", key, libraryDesc(groupID, libType), err)
 	}
 
 	updated, _ := zm.client.GetItemByKey(ctx, groupID, updatedKey)
 	updatedView, _ := toItemView(updated)
 	return nil, WriteItemOutput{
 		GroupID:             groupID,
+		LibraryType:         libType,
 		Key:                 updatedKey,
 		LastModifiedVersion: lastMod,
 		Item:                updatedView,
@@ -1255,7 +1351,7 @@ func (zm *ZoteroMCP) handleDeleteItem(ctx context.Context, _ *mcp.CallToolReques
 	if zm.readOnly {
 		return nil, DeleteObjectOutput{}, zm.readOnlyError("delete_item")
 	}
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, true)
 	if err != nil {
 		return nil, DeleteObjectOutput{}, err
 	}
@@ -1266,22 +1362,23 @@ func (zm *ZoteroMCP) handleDeleteItem(ctx context.Context, _ *mcp.CallToolReques
 
 	existing, err := zm.client.GetItemByKey(ctx, groupID, key)
 	if err != nil {
-		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to load item %s in group %d before delete: %w", key, groupID, err)
+		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to load item %s in %s before delete: %w", key, libraryDesc(groupID, libType), err)
 	}
 	if existing == nil {
-		return nil, DeleteObjectOutput{}, fmt.Errorf("item %s not found in group %d", key, groupID)
+		return nil, DeleteObjectOutput{}, fmt.Errorf("item %s not found in %s", key, libraryDesc(groupID, libType))
 	}
 	if in.ExpectedVersion > 0 && existing.Version != in.ExpectedVersion {
 		return nil, DeleteObjectOutput{}, fmt.Errorf("version conflict for item %s: expected %d, current server version is %d", key, in.ExpectedVersion, existing.Version)
 	}
 
 	if err := zm.client.DeleteItem(ctx, groupID, key, existing.Version); err != nil {
-		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to delete item %s in group %d: %w", key, groupID, err)
+		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to delete item %s in %s: %w", key, libraryDesc(groupID, libType), err)
 	}
 	return nil, DeleteObjectOutput{
-		GroupID: groupID,
-		Key:     key,
-		Deleted: true,
+		GroupID:     groupID,
+		LibraryType: libType,
+		Key:         key,
+		Deleted:     true,
 	}, nil
 }
 
@@ -1289,7 +1386,7 @@ func (zm *ZoteroMCP) handleCreateCollection(ctx context.Context, _ *mcp.CallTool
 	if zm.readOnly {
 		return nil, WriteCollectionOutput{}, zm.readOnlyError("create_collection")
 	}
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, true)
 	if err != nil {
 		return nil, WriteCollectionOutput{}, err
 	}
@@ -1306,12 +1403,13 @@ func (zm *ZoteroMCP) handleCreateCollection(ctx context.Context, _ *mcp.CallTool
 	var lastMod int64
 	key, err := zm.client.UpdateCollection(ctx, groupID, data, &lastMod)
 	if err != nil {
-		return nil, WriteCollectionOutput{}, fmt.Errorf("failed to create collection in group %d: %w", groupID, err)
+		return nil, WriteCollectionOutput{}, fmt.Errorf("failed to create collection in %s: %w", libraryDesc(groupID, libType), err)
 	}
 
 	created, _ := zm.client.GetCollectionByKey(ctx, groupID, key)
 	return nil, WriteCollectionOutput{
 		GroupID:             groupID,
+		LibraryType:         libType,
 		Key:                 key,
 		LastModifiedVersion: lastMod,
 		Collection:          toCollectionView(created),
@@ -1322,7 +1420,7 @@ func (zm *ZoteroMCP) handleUpdateCollection(ctx context.Context, _ *mcp.CallTool
 	if zm.readOnly {
 		return nil, WriteCollectionOutput{}, zm.readOnlyError("update_collection")
 	}
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, true)
 	if err != nil {
 		return nil, WriteCollectionOutput{}, err
 	}
@@ -1333,10 +1431,10 @@ func (zm *ZoteroMCP) handleUpdateCollection(ctx context.Context, _ *mcp.CallTool
 
 	existing, err := zm.client.GetCollectionByKey(ctx, groupID, key)
 	if err != nil {
-		return nil, WriteCollectionOutput{}, fmt.Errorf("failed to load collection %s in group %d before update: %w", key, groupID, err)
+		return nil, WriteCollectionOutput{}, fmt.Errorf("failed to load collection %s in %s before update: %w", key, libraryDesc(groupID, libType), err)
 	}
 	if existing == nil {
-		return nil, WriteCollectionOutput{}, fmt.Errorf("collection %s not found in group %d", key, groupID)
+		return nil, WriteCollectionOutput{}, fmt.Errorf("collection %s not found in %s", key, libraryDesc(groupID, libType))
 	}
 	if in.ExpectedVersion > 0 && existing.Version != in.ExpectedVersion {
 		return nil, WriteCollectionOutput{}, fmt.Errorf("version conflict for collection %s: expected %d, current server version is %d", key, in.ExpectedVersion, existing.Version)
@@ -1361,12 +1459,13 @@ func (zm *ZoteroMCP) handleUpdateCollection(ctx context.Context, _ *mcp.CallTool
 	lastMod := existing.Version
 	updatedKey, err := zm.client.UpdateCollection(ctx, groupID, &merged, &lastMod)
 	if err != nil {
-		return nil, WriteCollectionOutput{}, fmt.Errorf("failed to update collection %s in group %d: %w", key, groupID, err)
+		return nil, WriteCollectionOutput{}, fmt.Errorf("failed to update collection %s in %s: %w", key, libraryDesc(groupID, libType), err)
 	}
 
 	updated, _ := zm.client.GetCollectionByKey(ctx, groupID, updatedKey)
 	return nil, WriteCollectionOutput{
 		GroupID:             groupID,
+		LibraryType:         libType,
 		Key:                 updatedKey,
 		LastModifiedVersion: lastMod,
 		Collection:          toCollectionView(updated),
@@ -1377,7 +1476,7 @@ func (zm *ZoteroMCP) handleDeleteCollection(ctx context.Context, _ *mcp.CallTool
 	if zm.readOnly {
 		return nil, DeleteObjectOutput{}, zm.readOnlyError("delete_collection")
 	}
-	groupID, err := zm.resolveGroupID(in.GroupID)
+	groupID, libType, err := zm.resolveLibrary(in.GroupID, in.LibraryType, true)
 	if err != nil {
 		return nil, DeleteObjectOutput{}, err
 	}
@@ -1388,22 +1487,23 @@ func (zm *ZoteroMCP) handleDeleteCollection(ctx context.Context, _ *mcp.CallTool
 
 	existing, err := zm.client.GetCollectionByKey(ctx, groupID, key)
 	if err != nil {
-		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to load collection %s in group %d before delete: %w", key, groupID, err)
+		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to load collection %s in %s before delete: %w", key, libraryDesc(groupID, libType), err)
 	}
 	if existing == nil {
-		return nil, DeleteObjectOutput{}, fmt.Errorf("collection %s not found in group %d", key, groupID)
+		return nil, DeleteObjectOutput{}, fmt.Errorf("collection %s not found in %s", key, libraryDesc(groupID, libType))
 	}
 	if in.ExpectedVersion > 0 && existing.Version != in.ExpectedVersion {
 		return nil, DeleteObjectOutput{}, fmt.Errorf("version conflict for collection %s: expected %d, current server version is %d", key, in.ExpectedVersion, existing.Version)
 	}
 
 	if err := zm.client.DeleteCollection(ctx, groupID, key, existing.Version); err != nil {
-		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to delete collection %s in group %d: %w", key, groupID, err)
+		return nil, DeleteObjectOutput{}, fmt.Errorf("failed to delete collection %s in %s: %w", key, libraryDesc(groupID, libType), err)
 	}
 	return nil, DeleteObjectOutput{
-		GroupID: groupID,
-		Key:     key,
-		Deleted: true,
+		GroupID:     groupID,
+		LibraryType: libType,
+		Key:         key,
+		Deleted:     true,
 	}, nil
 }
 

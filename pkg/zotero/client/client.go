@@ -146,6 +146,20 @@ func (c *Client) GetHTTPClient() *http.Client {
 	return c.httpClient
 }
 
+// libraryPrefix returns the Zotero API path prefix for the target library.
+// Positive groupId targets /groups/<groupId>. A groupId <= 0 targets the
+// personal user library (/users/<userId> when authenticated against the cloud
+// API, or /users/0 for the local Zotero API).
+func (c *Client) libraryPrefix(groupId int64) string {
+	if groupId > 0 {
+		return fmt.Sprintf("/groups/%v", groupId)
+	}
+	if c.CurrentKey != nil && c.CurrentKey.UserId != 0 {
+		return fmt.Sprintf("/users/%v", c.CurrentKey.UserId)
+	}
+	return "/users/0"
+}
+
 func (c *Client) buildURL(endpoint string, query url.Values) (string, error) {
 	base := strings.TrimRight(c.baseUrl.String(), "/")
 	var raw string

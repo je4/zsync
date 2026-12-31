@@ -17,7 +17,7 @@ import (
 // after sinceVersion for the given group, along with the library's
 // Last-Modified-Version header.
 func (c *Client) GetCollectionVersions(ctx context.Context, groupId int64, sinceVersion int64) (map[string]int64, int64, error) {
-	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
+	endpoint := fmt.Sprintf("%s/collections", c.libraryPrefix(groupId))
 	q := url.Values{}
 	q.Set("since", strconv.FormatInt(sinceVersion, 10))
 	q.Set("format", "versions")
@@ -35,7 +35,7 @@ func (c *Client) GetCollectionsByKey(ctx context.Context, groupId int64, objectK
 		return nil, 0, errors.New("too many objectKeys (max. 50)")
 	}
 
-	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
+	endpoint := fmt.Sprintf("%s/collections", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -65,11 +65,20 @@ func (c *Client) GetCollectionsByKey(ctx context.Context, groupId int64, objectK
 	c.CheckBackoff(resp.header)
 	result := []model.Collection{}
 	for _, coll := range collections {
-		if strings.ToLower(coll.Library.Type) != "group" {
-			return nil, 0, fmt.Errorf("unknown library type %v for collection %v", coll.Library.Type, coll.Key)
-		}
-		if coll.Library.Id != groupId {
-			return nil, 0, fmt.Errorf("wrong library id %v for collection %v - current Group is %v", coll.Library.Id, coll.Key, groupId)
+		if groupId > 0 {
+			if strings.ToLower(coll.Library.Type) != "group" {
+				return nil, 0, fmt.Errorf("unknown library type %v for collection %v", coll.Library.Type, coll.Key)
+			}
+			if coll.Library.Id != groupId {
+				return nil, 0, fmt.Errorf("wrong library id %v for collection %v - current Group is %v", coll.Library.Id, coll.Key, groupId)
+			}
+		} else {
+			if strings.ToLower(coll.Library.Type) != "user" {
+				return nil, 0, fmt.Errorf("unexpected library type %v for user collection %v", coll.Library.Type, coll.Key)
+			}
+			if c.CurrentKey != nil && c.CurrentKey.UserId != 0 && coll.Library.Id != c.CurrentKey.UserId {
+				return nil, 0, fmt.Errorf("wrong user library id %v for collection %v - current user is %v", coll.Library.Id, coll.Key, c.CurrentKey.UserId)
+			}
 		}
 		result = append(result, coll)
 	}
@@ -79,7 +88,7 @@ func (c *Client) GetCollectionsByKey(ctx context.Context, groupId int64, objectK
 // GetCollectionByKey retrieves a single collection by key. It returns (nil, nil)
 // when the server responds with HTTP 404.
 func (c *Client) GetCollectionByKey(ctx context.Context, groupId int64, key string) (*model.Collection, error) {
-	endpoint := fmt.Sprintf("/groups/%v/collections/%v", groupId, key)
+	endpoint := fmt.Sprintf("%s/collections/%v", c.libraryPrefix(groupId), key)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -106,7 +115,7 @@ func (c *Client) GetCollectionByKey(ctx context.Context, groupId int64, key stri
 // GetCollectionsQuery queries group collections with arbitrary Zotero API query
 // parameters and returns both the decoded slice and the raw HTTP response.
 func (c *Client) GetCollectionsQuery(ctx context.Context, groupId int64, queryParams map[string]string) ([]model.Collection, *http.Response, error) {
-	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
+	endpoint := fmt.Sprintf("%s/collections", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: %s", endpoint)
 	}
@@ -135,7 +144,7 @@ func (c *Client) GetCollectionsQuery(ctx context.Context, groupId int64, queryPa
 // CreateCollections creates one or more collections in the group via POST
 // /groups/<groupId>/collections and returns Zotero's batch result map.
 func (c *Client) CreateCollections(ctx context.Context, groupId int64, collections []model.CollectionData) (*model.ItemCollectionCreateResult, error) {
-	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
+	endpoint := fmt.Sprintf("%s/collections", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
@@ -166,7 +175,7 @@ func (c *Client) CreateCollections(ctx context.Context, groupId int64, collectio
 // positive. On HTTP 412 it refreshes the version from the response and retries.
 // It returns the resulting Zotero collection key.
 func (c *Client) UpdateCollection(ctx context.Context, groupId int64, collection *model.CollectionData, lastModifiedVersion *int64) (string, error) {
-	endpoint := fmt.Sprintf("/groups/%v/collections", groupId)
+	endpoint := fmt.Sprintf("%s/collections", c.libraryPrefix(groupId))
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: POST %s", endpoint)
 	}
@@ -226,7 +235,7 @@ func (c *Client) UpdateCollection(ctx context.Context, groupId int64, collection
 // DeleteCollection deletes a collection from the group using
 // If-Unmodified-Since-Version when lastModifiedVersion is positive.
 func (c *Client) DeleteCollection(ctx context.Context, groupId int64, collectionKey string, lastModifiedVersion int64) error {
-	endpoint := fmt.Sprintf("/groups/%v/collections/%v", groupId, collectionKey)
+	endpoint := fmt.Sprintf("%s/collections/%v", c.libraryPrefix(groupId), collectionKey)
 	if c.Logger != nil {
 		c.Logger.Info().Msgf("rest call: DELETE %s", endpoint)
 	}
