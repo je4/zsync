@@ -54,10 +54,17 @@ Alle Tools besitzen ausführliche Beschreibungen, typisierte JSON-Schemas (`json
 
 ### Mit Konfigurationsdatei (empfohlen für HTTPS)
 
-Vorlage kopieren und anpassen:
+Ohne `-c` verwendet der Server standardmäßig `~/.zoteromcp/zoteromcp.toml`, falls die Datei existiert (sonst greifen die eingebauten Defaults):
 
 ```bash
-cp configs/zoteromcp.toml-template zoteromcp.toml
+mkdir -p ~/.zoteromcp
+cp configs/zoteromcp.toml-template ~/.zoteromcp/zoteromcp.toml
+go run ./cmd/mcp
+```
+
+Alternativ kann eine andere Datei explizit angegeben werden:
+
+```bash
 go run ./cmd/mcp -c zoteromcp.toml
 ```
 

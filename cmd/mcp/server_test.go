@@ -1190,3 +1190,64 @@ func TestPersonalUserLibraryLocalAndCloud(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveConfig(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		want := filepath.Join(home, ".zoteromcp", "zoteromcp.toml")
+		if got := defaultConfigPath(); got != want {
+			t.Fatalf("defaultConfigPath() = %q, want %q", got, want)
+		}
+	}
+
+	tmpDir := t.TempDir()
+	defaultPath := filepath.Join(tmpDir, "default.toml")
+	explicitPath := filepath.Join(tmpDir, "explicit.toml")
+
+	// Fallback to built-in defaults when default file is missing.
+	cfg, used, err := resolveConfig("", defaultPath)
+	if err != nil {
+		t.Fatalf("unexpected error for missing default config: %v", err)
+	}
+	if used != "" {
+		t.Fatalf("expected empty usedCfgFile on fallback, got %q", used)
+	}
+	if cfg != defaultConfig() {
+		t.Fatalf("expected defaultConfig() on fallback, got %+v", cfg)
+	}
+
+	// Load default file when present.
+	if err := os.WriteFile(defaultPath, []byte("transport = \"stdio\"\nread_only = false\n"), 0600); err != nil {
+		t.Fatalf("write default config failed: %v", err)
+	}
+	cfg, used, err = resolveConfig("", defaultPath)
+	if err != nil {
+		t.Fatalf("unexpected error loading default config: %v", err)
+	}
+	if used != defaultPath {
+		t.Fatalf("expected usedCfgFile=%q, got %q", defaultPath, used)
+	}
+	if cfg.Transport != "stdio" || cfg.ReadOnly {
+		t.Fatalf("unexpected default file config: %+v", cfg)
+	}
+
+	// Explicit path overrides default path.
+	if err := os.WriteFile(explicitPath, []byte("listen = \"127.0.0.1:9090\"\n"), 0600); err != nil {
+		t.Fatalf("write explicit config failed: %v", err)
+	}
+	cfg, used, err = resolveConfig(explicitPath, defaultPath)
+	if err != nil {
+		t.Fatalf("unexpected error loading explicit config: %v", err)
+	}
+	if used != explicitPath {
+		t.Fatalf("expected usedCfgFile=%q, got %q", explicitPath, used)
+	}
+	if cfg.Listen != "127.0.0.1:9090" || !cfg.ReadOnly {
+		t.Fatalf("unexpected explicit file config: %+v", cfg)
+	}
+
+	// Missing explicit path must still fail.
+	if _, _, err := resolveConfig(filepath.Join(tmpDir, "missing.toml"), defaultPath); err == nil {
+		t.Fatalf("expected error for missing explicit config")
+	}
+}

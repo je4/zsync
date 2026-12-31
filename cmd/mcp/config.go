@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +43,32 @@ func defaultConfig() Config {
 		ReadOnly:  true,
 		Loglevel:  "info",
 	}
+}
+
+func defaultConfigPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".zoteromcp", "zoteromcp.toml")
+}
+
+// resolveConfig loads explicitPath if provided, otherwise tries defaultPath and
+// falls back to defaultConfig() when defaultPath does not exist.
+func resolveConfig(explicitPath, defaultPath string) (Config, string, error) {
+	if explicitPath != "" {
+		cfg, err := LoadConfig(explicitPath)
+		return cfg, explicitPath, err
+	}
+	if defaultPath != "" {
+		if _, err := os.Stat(defaultPath); err == nil {
+			cfg, err := LoadConfig(defaultPath)
+			return cfg, defaultPath, err
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return defaultConfig(), "", fmt.Errorf("cannot access default config %s: %w", defaultPath, err)
+		}
+	}
+	return defaultConfig(), "", nil
 }
 
 func LoadConfig(filepath string) (Config, error) {

@@ -132,7 +132,12 @@ func initZoteroClient(ctx context.Context, cfg Config, logger zLogger.ZLogger) (
 }
 
 func main() {
-	cfgFile := flag.String("c", "", "path to optional TOML config file")
+	defaultCfgPath := defaultConfigPath()
+	cfgHelp := "path to optional TOML config file (default ~/.zoteromcp/zoteromcp.toml if present)"
+	if defaultCfgPath != "" {
+		cfgHelp = fmt.Sprintf("path to optional TOML config file (default %s if present)", defaultCfgPath)
+	}
+	cfgFile := flag.String("c", "", cfgHelp)
 	stdio := flag.Bool("stdio", false, "run MCP server over stdio instead of Streamable HTTP(S)")
 	listen := flag.String("listen", "", "listen address (overrides config, default 127.0.0.1:8080)")
 	mcpPath := flag.String("path", "", "HTTP path for the MCP endpoint (overrides config, default /mcp)")
@@ -147,15 +152,9 @@ func main() {
 	authToken := flag.String("auth-token", "", "optional Bearer token required for MCP HTTP(S) requests (overrides config and MCP_AUTH_TOKEN env)")
 	flag.Parse()
 
-	var cfg Config
-	var err error
-	if *cfgFile != "" {
-		cfg, err = LoadConfig(*cfgFile)
-		if err != nil {
-			log.Fatalf("error loading config: %v", err)
-		}
-	} else {
-		cfg = defaultConfig()
+	cfg, usedCfgFile, err := resolveConfig(*cfgFile, defaultCfgPath)
+	if err != nil {
+		log.Fatalf("error loading config: %v", err)
 	}
 
 	if *stdio {
@@ -175,7 +174,7 @@ func main() {
 	} else if cfg.Apikey == "" {
 		cfg.Apikey = os.Getenv("ZOTERO_API_KEY")
 		if cfg.Apikey == "" {
-			cfg.Apikey = readDotEnvValue("ZOTERO_API_KEY", dotEnvCandidates(*cfgFile)...)
+			cfg.Apikey = readDotEnvValue("ZOTERO_API_KEY", dotEnvCandidates(usedCfgFile)...)
 		}
 	}
 	if *defaultGroup > 0 {
@@ -209,6 +208,9 @@ func main() {
 	logger, lf := createLogger(cfg.Logfile, cfg.Loglevel)
 	if lf != nil {
 		defer lf.Close()
+	}
+	if usedCfgFile != "" {
+		logger.Info().Msgf("loaded config from %s", usedCfgFile)
 	}
 
 	zotClient, err := initZoteroClient(context.Background(), cfg, logger)
